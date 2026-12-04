@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.ingestion.base import NormalizedGame
 from app.ingestion.dedup import merge_string_lists
 from app.ingestion.normalizer import canonicalize_store_filter
+from app.models.ai_call_log import AICallLog
 from app.models.audit_log import AuditLog
 from app.models.game import Game, utc_now
 
@@ -240,6 +241,49 @@ class GameRepository:
         if expired_games:
             session.flush()
         return expired_games
+
+
+class AICallLogRepository:
+    """Repository for AI call telemetry (latency, success, fallback usage)."""
+
+    @staticmethod
+    def record(
+        session: Session,
+        *,
+        task_type: str,
+        model_name: str,
+        latency_ms: float,
+        succeeded: bool,
+        used_fallback: bool,
+        fallback_reason: str | None = None,
+        game_id: int | None = None,
+    ) -> AICallLog:
+        """Add an AICallLog row to the current session without committing."""
+        entry = AICallLog(
+            game_id=game_id,
+            task_type=task_type[:32],
+            model_name=model_name[:128],
+            latency_ms=float(latency_ms),
+            succeeded=succeeded,
+            used_fallback=used_fallback,
+            fallback_reason=fallback_reason[:255] if fallback_reason else None,
+        )
+        session.add(entry)
+        return entry
+
+    @staticmethod
+    def list_recent(
+        session: Session,
+        *,
+        limit: int = 50,
+        task_type: str | None = None,
+    ) -> list[AICallLog]:
+        """Return recent AI call logs ordered newest-first."""
+        stmt = select(AICallLog)
+        if task_type:
+            stmt = stmt.where(AICallLog.task_type == task_type)
+        stmt = stmt.order_by(AICallLog.created_at.desc(), AICallLog.id.desc()).limit(limit)
+        return list(session.scalars(stmt).all())
 
 
 class AuditLogRepository:

@@ -8,11 +8,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
-from app.api import games, health
+from app.ai.client import GeminiClient
+from app.api import chat, games, health
 from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal, create_session_factory, get_db, init_db
 from app.core.db import engine as default_engine
 from app.core.logging import setup_logging
+from app.core.rate_limit import SlidingWindowRateLimiter
 from app.scheduler import create_scheduler
 
 
@@ -73,6 +75,11 @@ def create_app(
     if custom_settings is not None:
         application.dependency_overrides[get_settings] = lambda: active_settings
 
+    application.state.gemini_client = GeminiClient(active_settings)
+    application.state.chat_rate_limiter = SlidingWindowRateLimiter(
+        active_settings.chat_rate_limit_per_minute
+    )
+
     if db_engine is not None:
 
         def _override_get_db() -> Generator[Session, None, None]:
@@ -94,6 +101,7 @@ def create_app(
 
     application.include_router(health.router)
     application.include_router(games.router)
+    application.include_router(chat.router)
     return application
 
 

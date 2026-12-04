@@ -71,6 +71,36 @@ Free Play/
 
 ---
 
+## Phase 2 — AI Layer
+
+Modules in `backend/app/ai/`: `client.py` (Gemini SDK wrapper, typed errors), `schemas.py` (strict Pydantic outputs + JSON parsing), `guardrails.py` (prompt-injection, URL allow-list, off-topic), `prompts.py`, `fallback.py` (deterministic templates), `disclaimer.py`, `summarizer.py`, `qa.py` (grounded Q&A), `telemetry.py` (AI call logging to `ai_call_logs`).
+
+| Fallback reason | Cause |
+| :--- | :--- |
+| `missing_api_key` | `GEMINI_API_KEY`/`GEMINI_MODEL` not set (no SDK call is made) |
+| `timeout`, `server_error`, `quota_exceeded`, `auth_error`, `client_error`, `network_error` | Gemini/API failure |
+| `empty_response`, `invalid_json`, `schema_validation` | Output not valid strict JSON for the schema |
+| `output_guardrail`, `ungrounded_answer` | Output contained injection text/secret, or cited metadata that is absent |
+| `blocked:prompt_injection`, `blocked:off_topic`, `no_context` | Guardrail decisions (no model call) |
+
+### `POST /api/chat`
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/chat -ContentType "application/json" `
+  -Body '{"question":"When does it end?","game_id":1}'
+```
+
+Response: `{answer, status, game_ids, is_fallback, disclaimer}` where `status` is `answered`, `not_in_metadata`, `off_topic` or `blocked`. Errors: `404` unknown `game_id`, `422` invalid body (empty or over 500 chars), `429` rate limit (`CHAT_RATE_LIMIT_PER_MINUTE`). Every answer ends with the AI-assisted/automated disclaimer.
+
+### AI Evaluation Benchmark
+
+```powershell
+backend\.venv\Scripts\python.exe scripts\eval_ai.py          # offline (template fallback), writes docs\ai_eval_report.md
+backend\.venv\Scripts\python.exe scripts\eval_ai.py --live   # real Gemini using backend\.env
+```
+
+---
+
 ## Clean-Machine Setup (Windows PowerShell)
 
 ### 1. Create and Activate the Python 3.13 Virtual Environment

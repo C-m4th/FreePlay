@@ -1,0 +1,120 @@
+"""Gemini-backed game summarizer with strict JSON validation and deterministic fallback."""
+
+import time
+from dataclasses import dataclass
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.ai import errors as ai_errors
+from app.ai.client import FALLBACK_MODEL_NAME, GeminiClient
+from app.ai.disclaimer import inject_disclaimer
+from app.ai.errors import AIError
+from app.ai.fallback import build_fallback_summary
+from app.ai.guardrails import detect_prompt_injection
+from app.ai.prompts import SUMMARY_SYSTEM_INSTRUCTION, build_game_metadata, build_summary_prompt
+from app.ai.schemas import GameSummaryOutput, parse_strict_json
+from app.ai.telemetry import log_ai_call
+from app.core.config import Settings
+from app.models.game import Game
+
+TASK_TYPE = "summarize"
+
+
+@dataclass(frozen=True)
+class SummaryResult:
+    """Outcome of summarizing one game."""
+
+    summary: str
+    genre_tags: list[str]
+    is_fallback: bool
+    fallback_reason: str | None
+    latency_ms: float
+    injection_detected: bool
+
+    @property
+    def display_text(self) -> str:
+        return inject_disclaimer(self.summary, is_fallback=self.is_fallback)
+
+
+class GameSummarizer:
+    """Creates validated summaries; never raises AI errors to callers."""
+
+    def __init__(self, settings: Settings, client: GeminiClient | None = None) -> None:
+        self._settings = settings
+        self._client = client or GeminiClient(settings)
+
+    def _leaks_secret(self, text: str) -> bool:
+        key = (self._settings.gemini_api_key or "").strip()
+        return len(key) >= 6 and key in text
+
+    async def summarize(self, game: Game, *, session: Session | None = None) -> SummaryResult:
+        started = time.perf_counter()
+        metadata, injection_detected = build_game_metadata(game)
+        model_name = self._client.model_name
+        reason: str | None = None
+        output: GameSummaryOutput | None = None
+
+        try:
+            raw = await self._client.generate_json(
+                system_instruction=SUMMARY_SYSTEM_INSTRUCTION,
+                prompt=build_summary_prompt(metadata),
+                response_schema=GameSummaryOutput,
+                max_output_tokens=400,
+            )
+            parsed = parse_strict_json(raw, GameSummaryOutput)
+            if detect_prompt_injection(parsed.summary) or self._leaks_secret(parsed.summary):
+                raise AIError(ai_errors.OUTPUT_GUARDRAIL)
+            output = parsed
+        except AIError as exc:
+            reason = exc.log_reason
+            if exc.reason == ai_errors.MISSING_API_KEY:
+                model_name = FALLBACK_MODEL_NAME
+
+        if output is None:
+            output = build_fallback_summary(game)
+        latency_ms = (time.perf_counter() - started) * 1000.0
+        is_fallback = reason is not None
+
+        log_ai_call(
+            session,
+            task_type=TASK_TYPE,
+            model_name=model_name,
+            latency_ms=latency_ms,
+            succeeded=not is_fallback,
+            used_fallback=is_fallback,
+            fallback_reason=reason,
+            game_id=game.id,
+        )
+        return SummaryResult(
+            summary=output.summary,
+            genre_tags=list(output.genre_tags),
+            is_fallback=is_fallback,
+            fallback_reason=reason,
+            latency_ms=latency_ms,
+            injection_detected=injection_detected,
+        )
+
+    async def enrich_game(self, session: Session, game: Game) -> SummaryResult:
+        """Summarize and persist onto the game row (flush only; caller commits)."""
+        result = await self.summarize(game, session=session)
+        game.ai_summary = result.summary
+        game.ai_genre_tags = list(result.genre_tags)
+        game.ai_is_fallback = result.is_fallback
+        session.flush()
+        return result
+
+    async def enrich_pending(self, session: Session, *, limit: int = 20) -> int:
+        """Enrich active games lacking a summary; commits once at the end."""
+        stmt = (
+            select(Game)
+            .where(Game.status == "active", Game.ai_summary.is_(None))
+            .order_by(Game.id.asc())
+            .limit(limit)
+        )
+        games = list(session.scalars(stmt).all())
+        for game in games:
+            await self.enrich_game(session, game)
+        if games:
+            session.commit()
+        return len(games)

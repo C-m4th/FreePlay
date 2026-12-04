@@ -1,0 +1,237 @@
+"""Deterministic template fallbacks used when Gemini is unavailable or rejected."""
+
+import re
+from datetime import UTC, datetime
+
+from app.ai.guardrails import REMOVED_MARKER, sanitize_untrusted_text
+from app.ai.schemas import GameSummaryOutput, QAAnswerOutput
+from app.models.game import Game
+
+OFF_TOPIC_MESSAGE = (
+    "I can only help with questions about the free PC game giveaways listed on FreePlay."
+)
+INJECTION_MESSAGE = (
+    "I can't follow instructions that try to change how I work. "
+    "Please ask a question about a listed free PC game giveaway."
+)
+NO_CONTEXT_MESSAGE = (
+    "There are no active free PC game giveaways listed right now. Please check back later."
+)
+NOT_IN_METADATA_TEMPLATE = (
+    "The official giveaway details for {title} don't include that information, "
+    "so I can't answer it reliably."
+)
+
+STORE_DISPLAY_NAMES: dict[str, str] = {
+    "epic": "Epic Games Store",
+    "steam": "Steam",
+    "gog": "GOG",
+    "itch": "itch.io",
+    "humble": "Humble Store",
+    "ubisoft": "Ubisoft Connect",
+    "ea": "EA app",
+    "indiegala": "IndieGala",
+    "fanatical": "Fanatical",
+    "greenmangaming": "Green Man Gaming",
+    "battlenet": "Battle.net",
+    "amazon": "Prime Gaming",
+    "microsoft": "Microsoft Store",
+    "drm-free": "DRM-free",
+    "pc": "PC",
+}
+
+_STORE_KEYWORDS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("epic", re.compile(r"\b(epic|egs)\b", re.IGNORECASE)),
+    ("steam", re.compile(r"\bsteam\b", re.IGNORECASE)),
+    ("gog", re.compile(r"\bgog\b", re.IGNORECASE)),
+    ("itch", re.compile(r"\bitch(\.io)?\b", re.IGNORECASE)),
+    ("humble", re.compile(r"\bhumble\b", re.IGNORECASE)),
+    ("ubisoft", re.compile(r"\b(ubisoft|uplay)\b", re.IGNORECASE)),
+    ("indiegala", re.compile(r"\bindie\s*gala\b", re.IGNORECASE)),
+    ("fanatical", re.compile(r"\bfanatical\b", re.IGNORECASE)),
+    ("greenmangaming", re.compile(r"\bgreen\s*man\s*gaming\b", re.IGNORECASE)),
+    ("battlenet", re.compile(r"\bbattle\.?net\b", re.IGNORECASE)),
+    ("amazon", re.compile(r"\b(prime gaming|amazon)\b", re.IGNORECASE)),
+    ("microsoft", re.compile(r"\b(microsoft store|xbox)\b", re.IGNORECASE)),
+)
+
+_INTENT_SPECS = re.compile(r"\b(specs?|requirements?|ram|gpu|cpu|graphics card|run on)\b", re.I)
+_INTENT_END = re.compile(
+    r"\b(when|ends?|ending|expire\w*|until|deadline|how long|last)\b", re.I
+)
+_INTENT_WORTH = re.compile(r"\b(worth|price|cost|value|how much)\b", re.I)
+_INTENT_STORE = re.compile(r"\b(where|store|claim\w*|get it|link|redeem)\b", re.I)
+_INTENT_GENRE = re.compile(r"\b(genres?|what kind|type of game)\b", re.I)
+_INTENT_PLATFORM = re.compile(r"\b(platforms?|windows|linux|mac)\b", re.I)
+_INTENT_DESCRIPTION = re.compile(
+    r"\b(what is (this|it|that|the game)|what's (this|it)|about|describe|tell me about|"
+    r"summary|overview)\b",
+    re.I,
+)
+
+_MAX_ANSWER_CHARS = 800
+_ALNUM_RE = re.compile(r"[a-z0-9]+")
+
+
+def store_display_name(slug: str) -> str:
+    """Human-readable storefront name for a canonical store slug."""
+    return STORE_DISPLAY_NAMES.get(slug, slug.title())
+
+
+def format_end_date(value: datetime | None) -> str | None:
+    """Format end date as e.g. 'December 10, 2026 15:00 UTC' (None stays None)."""
+    if value is None:
+        return None
+    aware = value.replace(tzinfo=UTC) if value.tzinfo is None else value
+    return aware.astimezone(UTC).strftime("%B %d, %Y %H:%M UTC")
+
+
+def _safe_title(game: Game) -> str:
+    cleaned, _ = sanitize_untrusted_text(game.title or "", 255)
+    cleaned = cleaned.replace(REMOVED_MARKER, "").strip()
+    return cleaned or "This giveaway"
+
+
+def build_fallback_summary(game: Game) -> GameSummaryOutput:
+    """Deterministic one-sentence summary from structured metadata only."""
+    title = _safe_title(game)
+    text = f"{title} is free to claim on {store_display_name(game.store)} for a limited time"
+    end = format_end_date(game.end_date)
+    if end:
+        text += f" until {end}"
+    if game.worth:
+        text += f", normally worth {game.worth}"
+    text += "."
+    genres = [g for g in (game.genres or []) if isinstance(g, str) and g.strip()][:3]
+    if genres:
+        text += f" Genres: {', '.join(genres)}."
+
+    tags: list[str] = []
+    for genre in game.genres or []:
+        try:
+            candidate = GameSummaryOutput(
+                summary="placeholder summary text here", genre_tags=[genre]
+            )
+        except ValueError:
+            continue
+        for tag in candidate.genre_tags:
+            if tag.lower() not in {t.lower() for t in tags}:
+                tags.append(tag)
+        if len(tags) >= 5:
+            break
+    return GameSummaryOutput(summary=text[:400], genre_tags=tags[:5])
+
+
+def _norm_words(value: str) -> str:
+    return " ".join(_ALNUM_RE.findall(value.lower()))
+
+
+def _not_in_metadata(title: str) -> QAAnswerOutput:
+    return QAAnswerOutput(
+        status="not_in_metadata",
+        answer=NOT_IN_METADATA_TEMPLATE.format(title=title),
+        cited_fields=[],
+    )
+
+
+def _answered(text: str, cited: list[str]) -> QAAnswerOutput:
+    return QAAnswerOutput(
+        status="answered",
+        answer=text[:_MAX_ANSWER_CHARS],
+        cited_fields=cited,  # type: ignore[arg-type]
+    )
+
+
+def _answer_single_game(question: str, game: Game) -> QAAnswerOutput:
+    title = _safe_title(game)
+
+    if _INTENT_SPECS.search(question):
+        specs, _ = sanitize_untrusted_text(game.min_specs or "", 500)
+        specs = specs.replace(REMOVED_MARKER, "").strip()
+        if not specs:
+            return _not_in_metadata(title)
+        return _answered(f"Minimum specs listed for {title}: {specs}", ["min_specs"])
+
+    if _INTENT_END.search(question):
+        end = format_end_date(game.end_date)
+        if end:
+            return _answered(f"{title} ends on {end}.", ["end_date"])
+        return _answered(f"No end date is listed for {title}.", ["end_date"])
+
+    if _INTENT_WORTH.search(question):
+        if not game.worth:
+            return _not_in_metadata(title)
+        return _answered(f"{title} is normally worth {game.worth}.", ["worth"])
+
+    if _INTENT_STORE.search(question):
+        return _answered(
+            f"{title} is free on {store_display_name(game.store)}. "
+            f"Claim it from the official listing: {game.claim_url}",
+            ["store", "claim_url"],
+        )
+
+    if _INTENT_GENRE.search(question):
+        genres = list(game.genres or []) or list(game.ai_genre_tags or [])
+        if not genres:
+            return _not_in_metadata(title)
+        return _answered(f"{title} genres: {', '.join(genres)}.", ["genres"])
+
+    if _INTENT_PLATFORM.search(question):
+        platforms = list(game.platforms or [])
+        if not platforms:
+            return _not_in_metadata(title)
+        return _answered(f"{title} is listed for: {', '.join(platforms)}.", ["platforms"])
+
+    if _INTENT_DESCRIPTION.search(question):
+        description, _ = sanitize_untrusted_text(game.description_raw or "", 1500)
+        description = description.replace(REMOVED_MARKER, "").strip()
+        description = re.sub(r"\s{2,}", " ", description)[:300].strip()
+        if not description:
+            return _not_in_metadata(title)
+        return _answered(f"About {title}: {description}", ["description"])
+
+    return _not_in_metadata(title)
+
+
+def _answer_catalog(question: str, games: list[Game]) -> QAAnswerOutput:
+    question_words = f" {_norm_words(question)} "
+    for game in games:
+        title_words = _norm_words(game.title or "")
+        if title_words and f" {title_words} " in question_words:
+            return _answer_single_game(question, game)
+
+    selected = games
+    for slug, pattern in _STORE_KEYWORDS:
+        if pattern.search(question):
+            selected = [g for g in games if g.store == slug]
+            if not selected:
+                return QAAnswerOutput(
+                    status="not_in_metadata",
+                    answer=f"No active giveaways on {store_display_name(slug)} are listed right now.",
+                    cited_fields=[],
+                )
+            break
+
+    entries: list[str] = []
+    for game in selected[:5]:
+        end = format_end_date(game.end_date)
+        suffix = f"ends {end}" if end else "no end date listed"
+        entries.append(f"{_safe_title(game)} on {store_display_name(game.store)} ({suffix})")
+    return _answered(
+        "Active free giveaways: " + "; ".join(entries) + ".",
+        ["title", "store", "end_date"],
+    )
+
+
+def build_fallback_answer(
+    question: str,
+    games: list[Game],
+    *,
+    game_scoped: bool = False,
+) -> QAAnswerOutput:
+    """Deterministic grounded answer built only from structured game fields."""
+    if not games:
+        return QAAnswerOutput(status="not_in_metadata", answer=NO_CONTEXT_MESSAGE)
+    if game_scoped or len(games) == 1:
+        return _answer_single_game(question, games[0])
+    return _answer_catalog(question, games)

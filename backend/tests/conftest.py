@@ -43,6 +43,18 @@ def test_settings(tmp_path: Path, admin_password_hash: str) -> Settings:
 
 
 @pytest.fixture
+def ai_settings(test_settings: Settings) -> Settings:
+    """Settings with a fake Gemini key/model and a tiny timeout (never hits the network)."""
+    return test_settings.model_copy(
+        update={
+            "gemini_api_key": "test-gemini-key-1234567890",
+            "gemini_model": "gemini-test-model",
+            "gemini_timeout_seconds": 0.05,
+        }
+    )
+
+
+@pytest.fixture
 def db_engine(test_settings: Settings) -> Generator[Engine, None, None]:
     """Create a fresh SQLite database and tables for each test."""
     test_engine = create_db_engine(test_settings.database_url)

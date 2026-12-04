@@ -2,7 +2,9 @@
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, computed_field
+
+from app.ai.disclaimer import disclaimer_for
 
 
 class GameRead(BaseModel):
@@ -31,6 +33,14 @@ class GameRead(BaseModel):
     first_seen: datetime
     updated_at: datetime
     status: str
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def ai_disclaimer(self) -> str | None:
+        """Disclaimer to display alongside ai_summary (AI vs template wording)."""
+        if not self.ai_summary:
+            return None
+        return disclaimer_for(self.ai_is_fallback)
 
 
 class GameListResponse(BaseModel):
