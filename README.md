@@ -2,7 +2,8 @@
 
 **Course:** TICT3153 Software Engineering, University of Vavuniya  
 **Student:** M G C M Fernando (`2022ICTS52`)  
-**Showcase:** ICT Expo 5.0 (Final Deadline: 23 December 2026)
+**Showcase:** ICT Expo 5.0 (Final Deadline: 23 December 2026)  
+**Repository:** https://github.com/C-m4th/FreePlay.git
 
 FreePlay aggregates limited-time free PC game giveaways exclusively from **official and permitted APIs/feeds**, enriches them using Google Gemini AI (with deterministic fallback templates when AI is unavailable or unconfigured), and broadcasts alerts across a Web Portal and official messaging channels.
 
@@ -12,33 +13,42 @@ FreePlay aggregates limited-time free PC game giveaways exclusively from **offic
 
 - **Official Data Sources Only:** GamerPower public API, CheapShark API, and configurable official RSS feeds (`feedparser`).
 - **Zero Scraping & Zero Unofficial Wrappers:** No HTML scraping (`BeautifulSoup`, `Selenium`, `Playwright`, `Scrapy`) and no unofficial WhatsApp emulators (`baileys`, `whatsapp-web.js`).
-- **Mandatory Attribution:** Visible active attribution back to [GamerPower](https://www.gamerpower.com) wherever GamerPower data is displayed.
+- **Mandatory Attribution:** Visible active hyperlink attribution to [GamerPower](https://www.gamerpower.com) wherever GamerPower data is displayed, and CheapShark outbound links routed via `https://www.cheapshark.com/redirect?dealID=...`.
 - **No Auto-Claiming:** Never claims or purchases games on behalf of users; never links to pirated, cracked, or grey-market keys.
 
 ---
 
-## Project Structure (Current Phase 1 Foundation)
+## Monorepo Architecture Layout
 
 ```text
 Free Play/
 ├── backend/
 │   ├── app/
-│   │   ├── api/            # REST routers (health.py in Phase 1)
-│   │   ├── core/           # config.py, logging.py (secret redaction), db.py, security.py
-│   │   ├── models/         # SQLAlchemy 2.x models (Game, Subscriber, BroadcastLog, AICallLog, AuditLog)
-│   │   ├── schemas/        # Pydantic v2 schemas
-│   │   └── main.py         # FastAPI app factory & lifespan management
-│   ├── tests/              # Automated pytest suite
-│   ├── .env.example        # Environment configuration template
+│   │   ├── main.py             # FastAPI app factory, lifespan, CORS
+│   │   ├── core/               # config.py, logging.py (secret redaction), db.py, security.py
+│   │   ├── models/             # SQLAlchemy 2.x models (Game, Subscriber, BroadcastLog, AICallLog, AuditLog)
+│   │   ├── schemas/            # Pydantic v2 schemas
+│   │   ├── ingestion/          # Official source adapters, normalizer, dedup (Phase 1)
+│   │   ├── ai/                 # Gemini client, summarizer, grounded Q&A, guardrails, fallback (Phase 2)
+│   │   ├── channels/           # Channel interface + Telegram & Discord plugins (Phase 4)
+│   │   ├── broadcast/          # Isolated multi-channel fan-out dispatcher (Phase 3)
+│   │   ├── api/                # REST routers (health.py in Phase 0; games/chat/admin in Phase 3)
+│   │   └── scheduler/          # APScheduler 3.x poll/expire/broadcast jobs (Phase 3)
+│   ├── tests/                  # Automated pytest suite
+│   ├── .env.example            # Environment configuration template
 │   ├── pytest.ini
-│   └── requirements.txt    # Exact pinned Python 3.13-compatible versions
+│   └── requirements.txt        # Exact Python 3.13-compatible package pins
+├── frontend/                   # React + Vite + Tailwind portal (Phase 5)
+├── docs/                       # SRS, Mermaid diagrams, evaluation & usability docs (Phase 6)
+│   └── diagrams/
+├── scripts/                    # eval_ai.py & seed_demo.py (Phase 6)
 ├── .gitignore
 └── README.md
 ```
 
 ---
 
-## Phase 1 Dependency Rationale (Python 3.13)
+## Backend Dependency Rationale (Python 3.13.17 Verified)
 
 | Package | Pinned Version | Why It Is Needed |
 | :--- | :--- | :--- |
@@ -50,8 +60,14 @@ Free Play/
 | `python-dotenv` | `1.2.4` | Loads local `.env` files cleanly. |
 | `PyJWT` | `2.15.1` | HS256 JSON Web Token creation and verification for Admin endpoints. |
 | `pwdlib[argon2]` | `0.4.2` | Argon2id password hashing compatible with Python 3.13 (replaces deprecated `passlib`/`crypt`). |
-| `httpx` | `0.29.0` | Powers FastAPI `TestClient` and upcoming async official API polling. |
-| `pytest` / `pytest-asyncio` | `9.2.0` / `1.5.0` | Unit, integration, security, and async test execution. |
+| `httpx` | `0.28.1` | Async HTTP client for FastAPI `TestClient` and official API polling (`GamerPower` / `CheapShark`). |
+| `feedparser` | `6.0.14` | Parses official RSS/Atom giveaway feeds cleanly without HTML scraping. |
+| `APScheduler` | `3.11.3` | Stable 3.x `AsyncIOScheduler` for periodic polling, expiry, and broadcasting (avoids 4.x alpha). |
+| `google-genai` | `3.7.0` | Official Google Gemini SDK (`from google import genai`) supporting Pydantic structured outputs. |
+| `python-telegram-bot` | `22.8` | Official async Telegram Bot API (`v21+`) for channel alerts, inline buttons, and DM Q&A. |
+| `discord.py` | `2.7.1` | Official Discord API library for rich channel embeds and slash commands. |
+| `audioop-lts` | `0.2.2` | Python 3.13 compatibility shim required by `discord.py` (stdlib `audioop` removed in PEP 594). |
+| `pytest` / `pytest-asyncio` / `respx` | `9.2.0` / `1.5.0` / `0.23.1` | Unit, integration, async, and mocked-HTTP (`respx`) test suite. |
 
 ---
 
@@ -83,7 +99,7 @@ Generate a secure Argon2id admin password hash and JWT secret, then paste them i
 .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
 ```
 
-*(Leaving `GEMINI_API_KEY` blank is completely safe — FreePlay starts and operates in deterministic template-fallback mode.)*
+*(Leaving `GEMINI_API_KEY` blank is completely safe — FreePlay boots and runs in deterministic template-fallback mode. When enabled, `GEMINI_MODEL` is read strictly from `.env`, e.g. `gemini-3.8-flash` or `gemini-3.5-flash-lite`.)*
 
 ### 3. Run the Automated Tests
 
@@ -100,5 +116,5 @@ Generate a secure Argon2id admin password hash and JWT secret, then paste them i
 Verify the liveness endpoint in another PowerShell window:
 
 ```powershell
-Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/health"
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/health"
 ```

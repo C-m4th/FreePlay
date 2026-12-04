@@ -37,9 +37,9 @@ class Settings(BaseSettings):
     jwt_secret_key: str = DEFAULT_JWT_PLACEHOLDER
     jwt_expire_minutes: int = Field(default=60, ge=5, le=1440)
 
-    # Google Gemini AI (model name strictly comes from env var)
+    # Google Gemini AI (model name strictly comes from env var GEMINI_MODEL)
     gemini_api_key: str | None = None
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str | None = None
     gemini_timeout_seconds: float = Field(default=8.0, gt=0.5, le=60.0)
 
     # Ingestion & scheduler settings
@@ -84,6 +84,7 @@ class Settings(BaseSettings):
         return bool(
             self.gemini_api_key
             and self.gemini_api_key.strip()
+            and self.gemini_model
             and self.gemini_model.strip()
         )
 

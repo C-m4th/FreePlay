@@ -38,7 +38,7 @@ def test_settings(tmp_path: Path, admin_password_hash: str) -> Settings:
         jwt_secret_key=TEST_JWT_SECRET,
         jwt_expire_minutes=30,
         gemini_api_key=None,
-        gemini_model="gemini-2.5-flash",
+        gemini_model=None,
     )
 
 

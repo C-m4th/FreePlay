@@ -1,6 +1,6 @@
 # ==============================================================================
 # FreePlay Backend Dependencies (Python 3.13.17 verified)
-# Exact pins added incrementally per phase after Python 3.13 compatibility checks.
+# Exact pins verified via pip and import checks on Python 3.13.17.
 # ==============================================================================
 
 # Web API & ASGI Server
@@ -19,7 +19,20 @@ python-dotenv==1.2.4
 PyJWT==2.15.1
 pwdlib[argon2]==0.4.2
 
-# HTTP Client & Automated Testing
-httpx==0.29.0
+# Official API Clients, RSS & Background Scheduling
+httpx==0.28.1
+feedparser==6.0.14
+APScheduler==3.11.3
+
+# Official Google Gemini AI SDK
+google-genai==3.7.0
+
+# Official Messaging Channels (Telegram & Discord on Python 3.13)
+python-telegram-bot==22.8
+discord.py==2.7.1
+audioop-lts==0.2.2
+
+# Automated Testing & HTTP Mocking
 pytest==9.2.0
 pytest-asyncio==1.5.0
+respx==0.23.1

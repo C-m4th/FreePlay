@@ -10,14 +10,17 @@ from app.core.logging import REDACTED_PLACEHOLDER, SecretRedactingFilter, setup_
 
 
 def test_missing_gemini_api_key_runs_in_fallback_mode() -> None:
-    """System must boot cleanly and report AI unconfigured when key is blank."""
-    settings = Settings(gemini_api_key=None)
+    """System must boot cleanly and report AI unconfigured unless key and model exist."""
+    settings = Settings(gemini_api_key=None, gemini_model=None)
     assert settings.is_ai_configured is False
 
-    whitespace_settings = Settings(gemini_api_key="   ")
+    whitespace_settings = Settings(gemini_api_key="   ", gemini_model="gemini-3.8-flash")
     assert whitespace_settings.is_ai_configured is False
 
-    configured_settings = Settings(gemini_api_key="fake-test-key", gemini_model="gemini-2.5-flash")
+    missing_model_settings = Settings(gemini_api_key="fake-test-key", gemini_model=None)
+    assert missing_model_settings.is_ai_configured is False
+
+    configured_settings = Settings(gemini_api_key="fake-test-key", gemini_model="gemini-3.8-flash")
     assert configured_settings.is_ai_configured is True
 
 

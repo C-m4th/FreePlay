@@ -14,7 +14,7 @@ from app.core.db import get_db
 from app.schemas.health import HealthResponse
 
 logger = logging.getLogger("freeplay.health")
-router = APIRouter(prefix="/api", tags=["health"])
+router = APIRouter(tags=["health"])
 
 
 @router.get(
@@ -22,6 +22,12 @@ router = APIRouter(prefix="/api", tags=["health"])
     response_model=HealthResponse,
     responses={status.HTTP_503_SERVICE_UNAVAILABLE: {"model": HealthResponse}},
     summary="Check service and database readiness",
+)
+@router.get(
+    "/api/health",
+    response_model=HealthResponse,
+    responses={status.HTTP_503_SERVICE_UNAVAILABLE: {"model": HealthResponse}},
+    include_in_schema=False,
 )
 def health_check(
     db: Annotated[Session, Depends(get_db)],
