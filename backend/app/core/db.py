@@ -1,8 +1,10 @@
 """SQLAlchemy 2.x database engine, session dependency, and initialization."""
 
 from collections.abc import Generator
+from contextlib import contextmanager
+from datetime import UTC, datetime
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import DateTime, Dialect, Engine, TypeDecorator, create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import get_settings
@@ -10,6 +12,41 @@ from app.core.config import get_settings
 
 class Base(DeclarativeBase):
     """Declarative base shared by all FreePlay ORM models."""
+
+
+class UTCDateTime(TypeDecorator[datetime]):
+    """Store UTC datetimes uniformly across SQLite and MySQL.
+
+    SQLite strips timezone offsets when storing DateTime columns, so binding naive
+    UTC values on SQLite guarantees accurate lexicographical comparisons while
+    always rehydrating timezone-aware UTC ``datetime`` instances in Python.
+    """
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(
+        self,
+        value: datetime | None,
+        dialect: Dialect,
+    ) -> datetime | None:
+        if value is None:
+            return None
+        utc_value = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+        if dialect.name == "sqlite":
+            return utc_value.replace(tzinfo=None)
+        return utc_value
+
+    def process_result_value(
+        self,
+        value: datetime | None,
+        dialect: Dialect,
+    ) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
 
 
 def create_db_engine(database_url: str) -> Engine:
@@ -40,14 +77,36 @@ def create_db_engine(database_url: str) -> Engine:
     )
 
 
+def create_session_factory(target_engine: Engine) -> sessionmaker[Session]:
+    """Create a configured sessionmaker bound to the target SQLAlchemy engine."""
+    return sessionmaker(
+        bind=target_engine,
+        autoflush=False,
+        autocommit=False,
+        expire_on_commit=False,
+    )
+
+
 _default_settings = get_settings()
 engine: Engine = create_db_engine(_default_settings.database_url)
-SessionLocal = sessionmaker(
-    bind=engine,
-    autoflush=False,
-    autocommit=False,
-    expire_on_commit=False,
-)
+SessionLocal = create_session_factory(engine)
+
+
+@contextmanager
+def session_scope(
+    session_factory: sessionmaker[Session] | None = None,
+) -> Generator[Session, None, None]:
+    """Provide a transactional SQLAlchemy session scope for background jobs and CLI."""
+    factory = session_factory or SessionLocal
+    db = factory()
+    try:
+        yield db
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
 
 
 def get_db() -> Generator[Session, None, None]:

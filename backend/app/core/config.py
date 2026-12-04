@@ -43,7 +43,9 @@ class Settings(BaseSettings):
     gemini_timeout_seconds: float = Field(default=8.0, gt=0.5, le=60.0)
 
     # Ingestion & scheduler settings
+    enable_scheduler: bool = True
     poll_interval_minutes: int = Field(default=30, ge=5, le=1440)
+    expiry_interval_minutes: int = Field(default=15, ge=1, le=1440)
     http_timeout_seconds: float = Field(default=10.0, gt=0.5, le=60.0)
     user_agent: str = "FreePlay/1.0 (+University-of-Vavuniya-TICT3153; Official-API-Client)"
     gamerpower_base_url: str = "https://www.gamerpower.com/api"

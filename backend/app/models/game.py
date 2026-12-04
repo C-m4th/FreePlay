@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import (
     JSON,
     Boolean,
-    DateTime,
+    Index,
     Integer,
     String,
     Text,
@@ -15,7 +15,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.core.db import Base
+from app.core.db import Base, UTCDateTime
 
 if TYPE_CHECKING:
     from app.models.ai_call_log import AICallLog
@@ -43,6 +43,8 @@ class Game(Base):
     __table_args__ = (
         UniqueConstraint("store", "normalized_title", name="uq_game_store_norm_title"),
         UniqueConstraint("claim_url_hash", name="uq_game_claim_url_hash"),
+        Index("ix_games_status_end_date", "status", "end_date"),
+        Index("ix_games_status_store", "status", "store"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -58,7 +60,7 @@ class Game(Base):
     image_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     description_raw: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
-    end_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    end_date: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True, index=True)
     worth: Mapped[str | None] = mapped_column(String(32), nullable=True)
     genres: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     platforms: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
@@ -69,10 +71,10 @@ class Game(Base):
     ai_is_fallback: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     first_seen: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=utc_now
+        UTCDateTime(), nullable=False, default=utc_now
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+        UTCDateTime(), nullable=False, default=utc_now, onupdate=utc_now
     )
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="active", index=True)
 
