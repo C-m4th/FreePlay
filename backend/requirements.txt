@@ -1,0 +1,25 @@
+# ==============================================================================
+# FreePlay Backend Dependencies (Python 3.13.17 verified)
+# Exact pins added incrementally per phase after Python 3.13 compatibility checks.
+# ==============================================================================
+
+# Web API & ASGI Server
+fastapi==0.165.1
+uvicorn==0.55.0
+
+# Database ORM (SQLite default; MySQL-ready via DATABASE_URL)
+SQLAlchemy==2.1.9
+
+# Data Validation & Environment Configuration
+pydantic==2.14.4
+pydantic-settings==2.16.4
+python-dotenv==1.2.4
+
+# Security (Argon2id + HS256 JWT; replaces Python 3.13-removed crypt/passlib)
+PyJWT==2.15.1
+pwdlib[argon2]==0.4.2
+
+# HTTP Client & Automated Testing
+httpx==0.29.0
+pytest==9.2.0
+pytest-asyncio==1.5.0

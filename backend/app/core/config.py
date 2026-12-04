@@ -1,0 +1,101 @@
+"""Typed application configuration loaded from environment variables."""
+
+from functools import lru_cache
+
+from pydantic import Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_JWT_PLACEHOLDER = "CHANGE_ME_TO_A_LONG_RANDOM_HEX_SECRET"
+
+
+class Settings(BaseSettings):
+    """Central configuration model validated via Pydantic v2.
+
+    Every secret and environment-specific setting is supplied via `.env` or
+    process environment variables. Missing AI or channel credentials keep those
+    integrations safely disabled or in deterministic fallback mode.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # Application & CORS
+    app_name: str = "FreePlay"
+    app_env: str = "development"
+    log_level: str = "INFO"
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+
+    # Database (SQLite default; MySQL-ready via DATABASE_URL)
+    database_url: str = "sqlite:///./freeplay.db"
+
+    # Admin authentication
+    admin_username: str = "admin"
+    admin_password_hash: str = ""
+    jwt_secret_key: str = DEFAULT_JWT_PLACEHOLDER
+    jwt_expire_minutes: int = Field(default=60, ge=5, le=1440)
+
+    # Google Gemini AI (model name strictly comes from env var)
+    gemini_api_key: str | None = None
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_timeout_seconds: float = Field(default=8.0, gt=0.5, le=60.0)
+
+    # Ingestion & scheduler settings
+    poll_interval_minutes: int = Field(default=30, ge=5, le=1440)
+    http_timeout_seconds: float = Field(default=10.0, gt=0.5, le=60.0)
+    user_agent: str = "FreePlay/1.0 (+University-of-Vavuniya-TICT3153; Official-API-Client)"
+    gamerpower_base_url: str = "https://www.gamerpower.com/api"
+    cheapshark_base_url: str = "https://www.cheapshark.com/api/1.0"
+    rss_feeds: str = "https://www.gamerpower.com/rss/pc"
+
+    # Public API rate limiting
+    chat_rate_limit_per_minute: int = Field(default=10, ge=1, le=300)
+
+    # Messaging channels (feature-flagged off by default)
+    enable_telegram: bool = False
+    telegram_bot_token: str | None = None
+    telegram_channel_id: str | None = None
+    telegram_admin_chat_id: str | None = None
+
+    enable_discord: bool = False
+    discord_bot_token: str | None = None
+    discord_channel_id: str | None = None
+    discord_webhook_url: str | None = None
+
+    # Extended channels (deferred until Core MVP is stable)
+    enable_meta: bool = False
+    enable_whatsapp: bool = False
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """Parse comma-separated CORS origins into a clean allowlist."""
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def rss_feeds_list(self) -> list[str]:
+        """Parse comma-separated RSS feed URLs into a list."""
+        return [feed.strip() for feed in self.rss_feeds.split(",") if feed.strip()]
+
+    @property
+    def is_ai_configured(self) -> bool:
+        """Return True only when both Gemini API key and model name are set."""
+        return bool(
+            self.gemini_api_key
+            and self.gemini_api_key.strip()
+            and self.gemini_model.strip()
+        )
+
+    @model_validator(mode="after")
+    def validate_production_cors(self) -> "Settings":
+        """Disallow wildcard CORS origins when running in production mode."""
+        if self.app_env.strip().lower() == "production" and "*" in self.cors_origins_list:
+            raise ValueError("Wildcard '*' in CORS_ORIGINS is not allowed in production.")
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return a cached Settings instance for dependency injection."""
+    return Settings()

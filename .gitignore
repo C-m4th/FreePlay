@@ -1,0 +1,28 @@
+# Python environments & caches
+.venv/
+venv/
+backend/.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environment secrets (commit only .env.example)
+.env
+.env.*
+!.env.example
+!backend/.env.example
+
+# Local databases & logs
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# Frontend & OS artifacts
+node_modules/
+frontend/dist/
+.DS_Store
+Thumbs.db
