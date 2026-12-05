@@ -29,16 +29,20 @@ def test_invalid_json_is_rejected(raw: str) -> None:
 @pytest.mark.parametrize(
     "payload",
     [
-        '{"genre_tags": []}',
-        f'{{"summary": "{GOOD_SUMMARY}", "genre_tags": [], "extra": 1}}',
-        f'{{"summary": "{GOOD_SUMMARY}", "genre_tags": "RPG"}}',
-        '{"summary": "' + "x" * 401 + '", "genre_tags": []}',
-        '{"summary": "Claim it now at http://evil.example/free for a limited time!", "genre_tags": []}',
-        '{"summary": "Claim it now at https://store.steampowered.com/app/999999 for free!", "genre_tags": []}',
-        f'{{"summary": "{GOOD_SUMMARY}", "genre_tags": ["<script>"]}}',
-        '{"summary": "short", "genre_tags": []}',
-        f'{{"summary": "{GOOD_SUMMARY}", "genre_tags": ["a","b","c","d","e","f"]}}',
-        f'{{"summary": 123, "genre_tags": []}}',
+        '{"genre_tags": [], "platform": "PC"}',
+        f'{{"summary": "{GOOD_SUMMARY}", "genre_tags": []}}',
+        f'{{"summary": "{GOOD_SUMMARY}", "genre_tags": [], "platform": "   "}}',
+        f'{{"summary": "{GOOD_SUMMARY}", "genre_tags": [], "platform": "https://evil.example"}}',
+        f'{{"summary": "{GOOD_SUMMARY}", "genre_tags": [], "platform": "PC", "expiry": "https://evil.example"}}',
+        f'{{"summary": "{GOOD_SUMMARY}", "genre_tags": [], "platform": "PC", "extra": 1}}',
+        f'{{"summary": "{GOOD_SUMMARY}", "genre_tags": "RPG", "platform": "PC"}}',
+        '{"summary": "' + "x" * 401 + '", "genre_tags": [], "platform": "PC"}',
+        '{"summary": "Claim it now at http://evil.example/free for a limited time!", "genre_tags": [], "platform": "PC"}',
+        '{"summary": "Claim it now at https://store.steampowered.com/app/999999 for free!", "genre_tags": [], "platform": "PC"}',
+        f'{{"summary": "{GOOD_SUMMARY}", "genre_tags": ["<script>"], "platform": "PC"}}',
+        '{"summary": "short", "genre_tags": [], "platform": "PC"}',
+        f'{{"summary": "{GOOD_SUMMARY}", "genre_tags": ["a","b","c","d","e","f"], "platform": "PC"}}',
+        '{"summary": 123, "genre_tags": [], "platform": "PC"}',
     ],
 )
 def test_summary_schema_violations(payload: str) -> None:
@@ -63,9 +67,14 @@ def test_qa_schema_violations(payload: str) -> None:
 
 
 def test_valid_payloads_and_single_code_fence() -> None:
-    plain = f'{{"summary": "{GOOD_SUMMARY}", "genre_tags": ["RPG", "rpg", "Action"]}}'
+    plain = (
+        f'{{"summary": "{GOOD_SUMMARY}", "genre_tags": ["RPG", "rpg", "Action"], '
+        '"platform": "PC, Epic Games Store", "expiry": "December 10, 2026 15:00 UTC"}'
+    )
     parsed = parse_strict_json(plain, GameSummaryOutput)
     assert parsed.genre_tags == ["RPG", "Action"]
+    assert parsed.platform == "PC, Epic Games Store"
+    assert parsed.expiry == "December 10, 2026 15:00 UTC"
 
     fenced = f"```json\n{plain}\n```"
     assert parse_strict_json(fenced, GameSummaryOutput).summary == GOOD_SUMMARY

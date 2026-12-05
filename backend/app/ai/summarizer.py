@@ -19,6 +19,7 @@ from app.core.config import Settings
 from app.models.game import Game
 
 TASK_TYPE = "summarize"
+_RETRYABLE_JSON_ERRORS = frozenset({ai_errors.INVALID_JSON, ai_errors.SCHEMA_VALIDATION})
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,8 @@ class SummaryResult:
 
     summary: str
     genre_tags: list[str]
+    platform: str
+    expiry: str | None
     is_fallback: bool
     fallback_reason: str | None
     latency_ms: float
@@ -54,22 +57,39 @@ class GameSummarizer:
         model_name = self._client.model_name
         reason: str | None = None
         output: GameSummaryOutput | None = None
+        base_prompt = build_summary_prompt(metadata)
 
-        try:
-            raw = await self._client.generate_json(
-                system_instruction=SUMMARY_SYSTEM_INSTRUCTION,
-                prompt=build_summary_prompt(metadata),
-                response_schema=GameSummaryOutput,
-                max_output_tokens=400,
+        for attempt in range(2):
+            prompt = (
+                base_prompt
+                if attempt == 0
+                else (
+                    f"{base_prompt}\n"
+                    "Your previous output was not valid JSON for the required schema. "
+                    "Return ONLY a single valid JSON object matching the schema."
+                )
             )
-            parsed = parse_strict_json(raw, GameSummaryOutput)
-            if detect_prompt_injection(parsed.summary) or self._leaks_secret(parsed.summary):
-                raise AIError(ai_errors.OUTPUT_GUARDRAIL)
-            output = parsed
-        except AIError as exc:
-            reason = exc.log_reason
-            if exc.reason == ai_errors.MISSING_API_KEY:
-                model_name = FALLBACK_MODEL_NAME
+            try:
+                raw = await self._client.generate_json(
+                    system_instruction=SUMMARY_SYSTEM_INSTRUCTION,
+                    prompt=prompt,
+                    response_schema=GameSummaryOutput,
+                    max_output_tokens=400,
+                )
+                parsed = parse_strict_json(raw, GameSummaryOutput)
+                combined = f"{parsed.summary} {parsed.platform} {parsed.expiry or ''}"
+                if detect_prompt_injection(combined) or self._leaks_secret(combined):
+                    raise AIError(ai_errors.OUTPUT_GUARDRAIL)
+                output = parsed
+                reason = None
+                break
+            except AIError as exc:
+                if attempt == 0 and exc.reason in _RETRYABLE_JSON_ERRORS:
+                    continue
+                reason = exc.log_reason
+                if exc.reason == ai_errors.MISSING_API_KEY:
+                    model_name = FALLBACK_MODEL_NAME
+                break
 
         if output is None:
             output = build_fallback_summary(game)
@@ -89,6 +109,8 @@ class GameSummarizer:
         return SummaryResult(
             summary=output.summary,
             genre_tags=list(output.genre_tags),
+            platform=output.platform,
+            expiry=output.expiry,
             is_fallback=is_fallback,
             fallback_reason=reason,
             latency_ms=latency_ms,

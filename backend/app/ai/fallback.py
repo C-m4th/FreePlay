@@ -106,11 +106,17 @@ def build_fallback_summary(game: Game) -> GameSummaryOutput:
     if genres:
         text += f" Genres: {', '.join(genres)}."
 
+    platforms = [p.strip() for p in (game.platforms or []) if isinstance(p, str) and p.strip()]
+    platform = ", ".join(platforms)[:120] if platforms else "PC"
+
     tags: list[str] = []
     for genre in game.genres or []:
         try:
             candidate = GameSummaryOutput(
-                summary="placeholder summary text here", genre_tags=[genre]
+                summary="placeholder summary text here",
+                genre_tags=[genre],
+                platform=platform,
+                expiry=end,
             )
         except ValueError:
             continue
@@ -119,7 +125,12 @@ def build_fallback_summary(game: Game) -> GameSummaryOutput:
                 tags.append(tag)
         if len(tags) >= 5:
             break
-    return GameSummaryOutput(summary=text[:400], genre_tags=tags[:5])
+    return GameSummaryOutput(
+        summary=text[:400],
+        genre_tags=tags[:5],
+        platform=platform,
+        expiry=end,
+    )
 
 
 def _norm_words(value: str) -> str:

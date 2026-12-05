@@ -59,6 +59,23 @@ def hang() -> Behavior:
     return lambda: _sleep()
 
 
+def sequence(*behaviors: Behavior) -> Behavior:
+    """Return successive behaviors per call (repeats the final one if exhausted)."""
+    iterator = iter(behaviors)
+    last = behaviors[-1]
+
+    def _next() -> Any:
+        nonlocal last
+        try:
+            current = next(iterator)
+            last = current
+        except StopIteration:
+            current = last
+        return current()
+
+    return _next
+
+
 def make_game(session: Session, **overrides: Any) -> Game:
     """Seed the default 'Starfall Odyssey' giveaway (override any column)."""
     values: dict[str, Any] = {
@@ -110,5 +127,7 @@ def make_second_game(session: Session, **overrides: Any) -> Game:
 
 VALID_SUMMARY_JSON = (
     '{"summary": "Explore a vast galaxy in this free action RPG available for a limited time.", '
-    '"genre_tags": ["Action", "RPG"]}'
+    '"genre_tags": ["Action", "RPG"], '
+    '"platform": "PC, Epic Games Store", '
+    '"expiry": "December 10, 2026 15:00 UTC"}'
 )

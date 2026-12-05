@@ -52,6 +52,8 @@ class GameSummaryOutput(BaseModel):
 
     summary: str = Field(min_length=20, max_length=400)
     genre_tags: list[str] = Field(default_factory=list, max_length=5)
+    platform: str = Field(min_length=1, max_length=120)
+    expiry: str | None = Field(default=None, max_length=100)
 
     @field_validator("summary")
     @classmethod
@@ -61,6 +63,28 @@ class GameSummaryOutput(BaseModel):
             raise ValueError("summary too short")
         if contains_disallowed_url(cleaned):
             raise ValueError("summary must not contain URLs")
+        return cleaned
+
+    @field_validator("platform")
+    @classmethod
+    def _validate_platform(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("platform must not be empty")
+        if contains_disallowed_url(cleaned):
+            raise ValueError("platform must not contain URLs")
+        return cleaned
+
+    @field_validator("expiry")
+    @classmethod
+    def _validate_expiry(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if contains_disallowed_url(cleaned):
+            raise ValueError("expiry must not contain URLs")
         return cleaned
 
     @field_validator("genre_tags")

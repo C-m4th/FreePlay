@@ -17,10 +17,12 @@ _COMMON_RULES = (
 )
 
 SUMMARY_SYSTEM_INSTRUCTION = (
-    "You write short summaries of free PC game giveaways for the FreePlay alert service. "
+    "You write concise, non-spoiler alert summaries of free PC game giveaways for FreePlay. "
     + _COMMON_RULES
-    + " Write 1-2 sentences, at most 400 characters, and never output any URL. "
-    "Return up to 5 short genre tags taken from the metadata."
+    + " Write a 2-3 line NON-SPOILER summary (at most 400 characters) with no plot spoilers "
+    "and never output any URL. "
+    "Return up to 5 short genre_tags, a platform string (e.g. 'PC, Epic Games Store'), "
+    "and an expiry string (or null if no end date is listed) taken strictly from the metadata."
 )
 
 QA_SYSTEM_INSTRUCTION = (

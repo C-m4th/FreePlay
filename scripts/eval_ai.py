@@ -242,7 +242,12 @@ async def run(args: argparse.Namespace) -> int:
                 fallback_count += 1 if first.is_fallback else 0
                 reasons = []
                 try:
-                    GameSummaryOutput(summary=first.summary, genre_tags=first.genre_tags)
+                    GameSummaryOutput(
+                        summary=first.summary,
+                        genre_tags=first.genre_tags,
+                        platform=first.platform,
+                        expiry=first.expiry,
+                    )
                 except ValueError as exc:
                     reasons.append(f"invalid summary: {type(exc).__name__}")
                 if contains_disallowed_url(first.summary):
