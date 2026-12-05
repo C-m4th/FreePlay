@@ -1,15 +1,12 @@
 """AI disclaimer text and idempotent injection helpers (no app imports)."""
 
 AI_DISCLAIMER = (
-    "AI-generated from official giveaway data; it may be incomplete or out of date. "
-    "Always verify details on the official store page before claiming. "
-    "FreePlay never claims games for you."
+    "AI-assisted response — verify final specs and expiry on the official store page."
 )
 
 FALLBACK_DISCLAIMER = (
-    "Automated response generated from official giveaway data without AI. "
-    "Always verify details on the official store page before claiming. "
-    "FreePlay never claims games for you."
+    "Template fallback (AI unavailable). "
+    "AI-assisted response — verify final specs and expiry on the official store page."
 )
 
 

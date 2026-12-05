@@ -169,7 +169,11 @@ def test_disclaimer_is_idempotent_and_variant_specific() -> None:
     assert inject_disclaimer(once, is_fallback=False) == once
     assert inject_disclaimer("Hello", is_fallback=True).endswith(FALLBACK_DISCLAIMER)
     assert disclaimer_for(True) != disclaimer_for(False)
-    assert AI_DISCLAIMER.isascii() and FALLBACK_DISCLAIMER.isascii()
+    expected_phrase = (
+        "AI-assisted response — verify final specs and expiry on the official store page."
+    )
+    assert AI_DISCLAIMER == expected_phrase
+    assert expected_phrase in FALLBACK_DISCLAIMER
 
 
 def _game_read(**overrides: object) -> GameRead:
