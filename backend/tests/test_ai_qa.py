@@ -104,6 +104,43 @@ async def test_fallback_answer_never_leaks_description_injection(
     assert "[removed]" not in result.answer
 
 
+async def test_qa_strips_fabricated_store_and_lookalike_urls_but_keeps_claim_url(
+    ai_settings: Settings, db_session: Session
+) -> None:
+    game = make_game(db_session)
+    reply = _answer_json(
+        "answered",
+        (
+            f"Claim at {game.claim_url}. "
+            "Do not use https://store.epicgames.com/p/fabricated-page or "
+            "https://epicgames.com.evil.ru/free."
+        ),
+        ["claim_url"],
+    )
+    qa, _sdk = _qa(ai_settings, respond(reply))
+    result = await qa.answer(db_session, question="Where can I claim it?", game_id=game.id)
+    assert result.status == "answered"
+    assert game.claim_url in result.answer
+    assert "store.epicgames.com" not in result.answer
+    assert "epicgames.com.evil.ru" not in result.answer
+    assert result.answer.count("[link removed]") == 2
+
+
+async def test_qa_strips_urls_inside_game_description(
+    ai_settings: Settings, db_session: Session
+) -> None:
+    game = make_game(
+        db_session,
+        description_raw="Great RPG. Visit https://store.epicgames.com/p/other and http://evil.example/x.",
+    )
+    qa, sdk = _qa(ai_settings, respond(_answer_json("answered", "It is a great RPG.", ["description"])))
+    await qa.answer(db_session, question="What is this game about?", game_id=game.id)
+    prompt = sdk.calls[0]["contents"]
+    assert "store.epicgames.com" not in prompt
+    assert "evil.example" not in prompt
+    assert "[link removed]" in prompt
+
+
 @pytest.mark.parametrize("with_game", [True, False])
 @pytest.mark.parametrize(
     "question",

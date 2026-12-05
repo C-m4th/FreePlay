@@ -34,6 +34,7 @@ def test_invalid_json_is_rejected(raw: str) -> None:
         f'{{"summary": "{GOOD_SUMMARY}", "genre_tags": "RPG"}}',
         '{"summary": "' + "x" * 401 + '", "genre_tags": []}',
         '{"summary": "Claim it now at http://evil.example/free for a limited time!", "genre_tags": []}',
+        '{"summary": "Claim it now at https://store.steampowered.com/app/999999 for free!", "genre_tags": []}',
         f'{{"summary": "{GOOD_SUMMARY}", "genre_tags": ["<script>"]}}',
         '{"summary": "short", "genre_tags": []}',
         f'{{"summary": "{GOOD_SUMMARY}", "genre_tags": ["a","b","c","d","e","f"]}}',

@@ -162,6 +162,38 @@ async def test_model_obeying_description_injection_is_rejected(
     assert "http" not in result.summary
 
 
+async def test_summary_rejects_fabricated_store_domain_url(
+    ai_settings: Settings, db_session: Session
+) -> None:
+    game = make_game(db_session)
+    fabricated = (
+        '{"summary": "Grab it now at https://store.epicgames.com/p/fake-game before it ends!", '
+        '"genre_tags": ["RPG"]}'
+    )
+    summarizer, _sdk = _summarizer(ai_settings, respond(fabricated))
+    result = await summarizer.summarize(game, session=db_session)
+
+    assert result.is_fallback is True
+    assert result.fallback_reason is not None
+    assert result.fallback_reason.startswith("schema_validation")
+    assert "store.epicgames.com" not in result.summary
+
+
+async def test_description_store_url_stripped_before_summary_prompt(
+    ai_settings: Settings, db_session: Session
+) -> None:
+    game = make_game(
+        db_session,
+        description_raw="Action RPG. More at https://store.steampowered.com/app/999999.",
+    )
+    summarizer, sdk = _summarizer(ai_settings, respond(VALID_SUMMARY_JSON))
+    await summarizer.summarize(game, session=db_session)
+
+    prompt = sdk.calls[0]["contents"]
+    assert "store.steampowered.com" not in prompt
+    assert "[link removed]" in prompt
+
+
 async def test_enrich_pending_only_touches_active_games_without_summary(
     test_settings: Settings, db_session: Session
 ) -> None:

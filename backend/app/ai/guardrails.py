@@ -130,14 +130,11 @@ def is_url_allowed(url: str) -> bool:
     return any(host == domain or host.endswith("." + domain) for domain in ALLOWED_URL_DOMAINS)
 
 
-def _canonical_for_check(candidate: str) -> str:
-    if _SCHEME_RE.match(candidate):
-        return candidate
-    return "https://" + candidate
+_BARE_STORE_DISPLAY_NAMES = frozenset({"itch.io", "battle.net"})
 
 
 def filter_urls(text: str, allowed_exact: set[str]) -> tuple[str, int]:
-    """Replace every URL that is not exact-allowed or allow-listed; return (text, removed)."""
+    """Replace every URL not in ``allowed_exact``; return ``(cleaned_text, removed)``."""
     removed = 0
 
     def _replace(match: re.Match[str]) -> str:
@@ -145,7 +142,7 @@ def filter_urls(text: str, allowed_exact: set[str]) -> tuple[str, int]:
         raw = match.group(0)
         stripped = raw.rstrip(_TRAILING_PUNCTUATION)
         trailing = raw[len(stripped):]
-        if stripped in allowed_exact or is_url_allowed(_canonical_for_check(stripped)):
+        if stripped in allowed_exact:
             return raw
         removed += 1
         return LINK_REMOVED_MARKER + trailing
@@ -153,17 +150,26 @@ def filter_urls(text: str, allowed_exact: set[str]) -> tuple[str, int]:
     return URL_PATTERN.sub(_replace, text), removed
 
 
-def contains_disallowed_url(text: str) -> bool:
-    """True if text has an explicit link or a bare domain outside the store allow-list.
+def contains_disallowed_url(text: str, allowed_exact: set[str] | None = None) -> bool:
+    """Return True if text contains any URL outside ``allowed_exact``.
 
-    Bare official store names (e.g. "itch.io", "Battle.net") are tolerated in prose;
-    explicit http(s)/www links are never allowed in generated summaries.
+    Bare store display names (``itch.io``, ``Battle.net``) without scheme or path
+    are tolerated in summary prose; all explicit links and path-bearing domains
+    (including store-domain URLs) are rejected unless in ``allowed_exact``.
     """
+    exact = allowed_exact or set()
     for match in URL_PATTERN.finditer(text):
         stripped = match.group(0).rstrip(_TRAILING_PUNCTUATION)
-        if _SCHEME_RE.match(stripped) or stripped.lower().startswith("www."):
-            return True
-        if not is_url_allowed("https://" + stripped):
+        if stripped in exact:
+            continue
+        if (
+            _SCHEME_RE.match(stripped)
+            or stripped.lower().startswith("www.")
+            or "/" in stripped
+            or "?" in stripped
+            or "#" in stripped
+            or stripped.lower() not in _BARE_STORE_DISPLAY_NAMES
+        ):
             return True
     return False
 
