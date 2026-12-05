@@ -18,8 +18,7 @@ NO_CONTEXT_MESSAGE = (
     "There are no active free PC game giveaways listed right now. Please check back later."
 )
 NOT_IN_METADATA_TEMPLATE = (
-    "The official giveaway details for {title} don't include that information, "
-    "so I can't answer it reliably."
+    "I don't have that information; please check the official store page."
 )
 
 STORE_DISPLAY_NAMES: dict[str, str] = {
@@ -137,10 +136,10 @@ def _norm_words(value: str) -> str:
     return " ".join(_ALNUM_RE.findall(value.lower()))
 
 
-def _not_in_metadata(title: str) -> QAAnswerOutput:
+def _not_in_metadata(_title: str) -> QAAnswerOutput:
     return QAAnswerOutput(
         status="not_in_metadata",
-        answer=NOT_IN_METADATA_TEMPLATE.format(title=title),
+        answer=NOT_IN_METADATA_TEMPLATE,
         cited_fields=[],
     )
 
@@ -243,6 +242,6 @@ def build_fallback_answer(
     """Deterministic grounded answer built only from structured game fields."""
     if not games:
         return QAAnswerOutput(status="not_in_metadata", answer=NO_CONTEXT_MESSAGE)
-    if game_scoped or len(games) == 1:
+    if game_scoped:
         return _answer_single_game(question, games[0])
     return _answer_catalog(question, games)

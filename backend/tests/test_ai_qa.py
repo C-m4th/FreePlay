@@ -174,7 +174,10 @@ async def test_info_not_in_metadata_fallback_multiplayer(
         db_session, question="Does it support multiplayer?", game_id=game.id
     )
     assert result.status == "not_in_metadata"
-    assert result.answer.startswith(NOT_IN_METADATA_TEMPLATE.format(title="Starfall Odyssey"))
+    assert result.answer.startswith(NOT_IN_METADATA_TEMPLATE)
+    assert result.answer.startswith(
+        "I don't have that information; please check the official store page."
+    )
     assert result.is_fallback is True
 
 

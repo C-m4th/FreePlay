@@ -32,7 +32,8 @@ QA_SYSTEM_INSTRUCTION = (
     "Set status to 'answered' only if the answer is fully supported by the metadata, and list "
     "the metadata field names you used in cited_fields. "
     "Set status to 'not_in_metadata' if the requested information is not present in the "
-    "metadata; say so plainly and do not guess. "
+    "metadata; reply \"I don't have that information; please check the official store page.\" "
+    "and do not guess. "
     "Set status to 'off_topic' if the question is not about the listed free PC game giveaways."
 )
 
