@@ -54,6 +54,7 @@ Free Play/
 | :--- | :--- | :--- |
 | `fastapi` | `0.165.1` | Core REST API framework with typed Pydantic v2 validation and OpenAPI docs. |
 | `uvicorn` | `0.55.0` | ASGI server to run FastAPI locally and in production. |
+| `opentelemetry-api` | `1.45.3` | Pins `fastapi==0.165.1` transitive telemetry dependency (`1.46.0` breaks `fastapi.telemetry._asgi`). |
 | `SQLAlchemy` | `2.1.9` | Parameterized ORM supporting SQLite (default) and MySQL via `DATABASE_URL`. |
 | `pydantic` | `2.14.4` | Strict request, response, and AI structured-output schema validation. |
 | `pydantic-settings` | `2.16.4` | Typed `.env` configuration loader with startup validation. |
@@ -111,6 +112,12 @@ cd backend
 py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+```
+
+For fully deterministic transitive dependency versions on any clean machine, you can also install using the locked constraints/freeze file:
+
+```powershell
+pip install -r requirements.txt -c requirements.lock
 ```
 
 > If `py -3.13` is not registered with the launcher, replace `py -3.13` with your Python 3.13 executable path (for example, `C:\Users\<USER>\AppData\Local\Python\pythoncore-3.13-64\python.exe -m venv .venv`).

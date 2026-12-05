@@ -6,6 +6,8 @@
 # Web API & ASGI Server
 fastapi==0.165.1
 uvicorn==0.55.0
+# Pin transitive dependency of fastapi==0.165.1 (1.46.0 breaks fastapi.telemetry._asgi)
+opentelemetry-api==1.45.3
 
 # Database ORM (SQLite default; MySQL-ready via DATABASE_URL)
 SQLAlchemy==2.1.9
