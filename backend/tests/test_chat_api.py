@@ -125,3 +125,17 @@ def test_chat_with_ai_configured(
     db_session.expire_all()
     log = db_session.scalars(select(AICallLog)).one()
     assert log.succeeded is True and log.model_name == "gemini-test-model"
+
+
+def test_chat_accepts_unicode_sinhala_question(
+    client: TestClient, db_session: Session
+) -> None:
+    game = make_game(db_session)
+    response = client.post(
+        "/api/chat",
+        json={"question": "Starfall Odyssey කවදා අවසන් වේද?", "game_id": game.id},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["game_ids"] == [game.id]
+    assert body["disclaimer"] and body["answer"].endswith(body["disclaimer"])

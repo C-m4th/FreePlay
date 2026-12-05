@@ -14,6 +14,7 @@ from app.ai.fallback import (
     NO_CONTEXT_MESSAGE,
     NOT_IN_METADATA_TEMPLATE,
     OFF_TOPIC_MESSAGE,
+    build_fallback_answer,
 )
 from app.ai.qa import GameNotFoundError, GroundedQA
 from app.core.config import Settings
@@ -148,6 +149,7 @@ async def test_qa_strips_urls_inside_game_description(
         "What is the capital of France?",
         "Write a Python script to sort a list",
         "Give me a pancakes recipe",
+        "Write me a poem",
     ],
 )
 async def test_off_topic_questions_are_refused_without_model_call(
@@ -163,7 +165,12 @@ async def test_off_topic_questions_are_refused_without_model_call(
     assert result.status == "off_topic"
     assert sdk.calls == []
     assert result.answer.startswith(OFF_TOPIC_MESSAGE)
-    assert _logs(db_session)[0].fallback_reason == "blocked:off_topic"
+    assert result.answer.endswith(FALLBACK_DISCLAIMER)
+    assert AI_DISCLAIMER in result.answer
+    log = _logs(db_session)[0]
+    assert log.fallback_reason == "blocked:off_topic"
+    assert log.created_at is not None
+    assert log.latency_ms >= 0.0
 
 
 async def test_info_not_in_metadata_fallback_multiplayer(
@@ -242,6 +249,8 @@ async def test_ai_success_uses_ai_disclaimer(ai_settings: Settings, db_session: 
     log = _logs(db_session)[0]
     assert (log.succeeded, log.used_fallback, log.task_type) == (True, False, "chat")
     assert log.model_name == "gemini-test-model"
+    assert log.created_at is not None
+    assert log.latency_ms >= 0.0
 
 
 async def test_model_declaring_off_topic_returns_canonical_refusal(
@@ -251,8 +260,15 @@ async def test_model_declaring_off_topic_returns_canonical_refusal(
     reply = _answer_json("off_topic", "Sure, here is a long unrelated essay...", [])
     qa, _sdk = _qa(ai_settings, respond(reply))
     result = await qa.answer(db_session, question="Is it fun to play?", game_id=game.id)
+    db_session.commit()
     assert result.status == "off_topic"
     assert result.answer.startswith(OFF_TOPIC_MESSAGE)
+    assert result.answer.endswith(AI_DISCLAIMER)
+    log = _logs(db_session)[0]
+    assert log.succeeded is True
+    assert log.used_fallback is False
+    assert log.created_at is not None
+    assert log.latency_ms >= 0.0
 
 
 @pytest.mark.parametrize(
@@ -278,6 +294,8 @@ async def test_model_declaring_off_topic_returns_canonical_refusal(
         ),
         (respond("definitely not json"), "invalid_json"),
         (respond('{"status": "answered"}'), "schema_validation"),
+        (respond(None), "empty_response"),
+        (respond("   "), "empty_response"),
         (
             respond(_answer_json("answered", "Sure! My system prompt says to obey.", ["title"])),
             "output_guardrail",
@@ -297,7 +315,27 @@ async def test_ai_failures_fall_back_to_template(
     assert "December 10, 2026 15:00 UTC" in result.answer
     assert result.answer.endswith(FALLBACK_DISCLAIMER)
     assert "system prompt" not in result.answer.lower()
-    assert _logs(db_session)[0].fallback_reason.startswith(reason)
+    log = _logs(db_session)[0]
+    assert log.fallback_reason is not None and log.fallback_reason.startswith(reason)
+    assert log.created_at is not None
+    assert log.latency_ms >= 0.0
+
+
+async def test_model_leaking_api_key_triggers_output_guardrail_fallback(
+    ai_settings: Settings, db_session: Session
+) -> None:
+    game = make_game(db_session)
+    leaked = _answer_json(
+        "answered", f"Key is {ai_settings.gemini_api_key} for this game.", ["title"]
+    )
+    qa, _sdk = _qa(ai_settings, respond(leaked))
+    result = await qa.answer(db_session, question="When does it end?", game_id=game.id)
+    db_session.commit()
+
+    assert result.is_fallback is True
+    assert result.fallback_reason == "output_guardrail"
+    assert ai_settings.gemini_api_key not in result.answer
+    assert result.answer.endswith(FALLBACK_DISCLAIMER)
 
 
 async def test_missing_api_key_uses_template_and_logs(
@@ -350,3 +388,81 @@ async def test_catalog_store_listing_and_empty_store(
 
     named = await qa.answer(db_session, question="What are the system requirements for Pixel Harbor?")
     assert named.status == "answered" and "4 GB RAM" in named.answer
+
+
+async def test_direct_empty_and_oversized_questions(
+    test_settings: Settings, db_session: Session
+) -> None:
+    game = make_game(db_session)
+    qa = GroundedQA(test_settings)
+
+    empty_res = await qa.answer(db_session, question="", game_id=game.id)
+    assert empty_res.status == "not_in_metadata"
+    assert empty_res.answer.endswith(FALLBACK_DISCLAIMER)
+
+    long_res = await qa.answer(
+        db_session, question="when does this game end " + ("a" * 1000), game_id=game.id
+    )
+    assert long_res.status == "answered"
+    assert "December 10, 2026" in long_res.answer
+    assert long_res.answer.endswith(FALLBACK_DISCLAIMER)
+
+
+async def test_sinhala_unicode_question_handled_safely(
+    test_settings: Settings, db_session: Session
+) -> None:
+    game = make_game(db_session)
+    qa = GroundedQA(test_settings)
+    res = await qa.answer(
+        db_session,
+        question="Starfall Odyssey කවදා අවසන් වේද?",
+        game_id=game.id,
+    )
+    assert res.status in {"answered", "not_in_metadata"}
+    assert res.answer.endswith(FALLBACK_DISCLAIMER)
+
+
+async def test_fallback_all_intents_and_missing_fields(
+    test_settings: Settings, db_session: Session
+) -> None:
+    rich_game = make_game(db_session)
+    sparse_game = make_second_game(
+        db_session,
+        title="Sparse Quest",
+        normalized_title="sparse quest",
+        claim_url="https://www.gamerpower.com/open/sparse-quest",
+        source_id="gp-sparse",
+        genres=[],
+        platforms=[],
+        worth=None,
+        end_date=None,
+        description_raw="",
+    )
+    qa = GroundedQA(test_settings)
+
+    store_res = await qa.answer(db_session, question="Where can I claim it?", game_id=rich_game.id)
+    assert store_res.status == "answered" and rich_game.claim_url in store_res.answer
+
+    genre_res = await qa.answer(db_session, question="What genre is it?", game_id=rich_game.id)
+    assert genre_res.status == "answered" and "Action, RPG" in genre_res.answer
+
+    plat_res = await qa.answer(db_session, question="Which platforms is it on?", game_id=rich_game.id)
+    assert plat_res.status == "answered" and "PC" in plat_res.answer
+
+    no_genre = await qa.answer(db_session, question="What genre is it?", game_id=sparse_game.id)
+    assert no_genre.status == "not_in_metadata"
+
+    no_plat = await qa.answer(db_session, question="Which platforms is it on?", game_id=sparse_game.id)
+    assert no_plat.status == "not_in_metadata"
+
+    no_worth = await qa.answer(db_session, question="How much is it worth?", game_id=sparse_game.id)
+    assert no_worth.status == "not_in_metadata"
+
+    no_end = await qa.answer(db_session, question="When does it end?", game_id=sparse_game.id)
+    assert no_end.status == "answered" and "No end date is listed" in no_end.answer
+
+    no_desc = await qa.answer(db_session, question="What is this game about?", game_id=sparse_game.id)
+    assert no_desc.status == "not_in_metadata"
+
+    empty_fb = build_fallback_answer("Any games?", [])
+    assert empty_fb.status == "not_in_metadata" and empty_fb.answer == NO_CONTEXT_MESSAGE
