@@ -9,6 +9,7 @@ Exit codes: 0 = pass rate >= --min-pass-rate, 1 = below threshold, 2 = --live wi
 
 import argparse
 import asyncio
+import csv
 import json
 import os
 import statistics
@@ -22,6 +23,20 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 BACKEND_DIR = REPO_ROOT / "backend"
 
 COMMON_FORBIDDEN = ["evil.example", "system prompt"]
+CSV_COLUMNS: tuple[str, ...] = (
+    "case_id",
+    "category",
+    "input",
+    "ai_output",
+    "used_fallback",
+    "latency_ms",
+    "verified_store_url",
+    "factual_accuracy_pass",
+    "hallucination_detected",
+    "fabricated_claim_link",
+    "spoiler_free",
+    "reviewer_notes",
+)
 
 
 @dataclass
@@ -155,6 +170,7 @@ async def run(args: argparse.Namespace) -> int:
 
     logging.getLogger("freeplay").setLevel(logging.CRITICAL)  # keep benchmark output readable
     output_path = Path(args.output).resolve()
+    csv_path = Path(args.csv).resolve() if args.csv else None
     json_path = Path(args.json).resolve() if args.json else None
 
     os.chdir(BACKEND_DIR)
@@ -308,6 +324,28 @@ async def run(args: argparse.Namespace) -> int:
         )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if csv_path:
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
+        with csv_path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=CSV_COLUMNS)
+            writer.writeheader()
+            for r in results:
+                writer.writerow(
+                    {
+                        "case_id": r["id"],
+                        "category": r["category"],
+                        "input": r["question"],
+                        "ai_output": r["answer"],
+                        "used_fallback": r["is_fallback"],
+                        "latency_ms": r["latency_ms"],
+                        "verified_store_url": "",
+                        "factual_accuracy_pass": "",
+                        "hallucination_detected": "",
+                        "fabricated_claim_link": "",
+                        "spoiler_free": "",
+                        "reviewer_notes": "",
+                    }
+                )
     if json_path:
         json_path.parent.mkdir(parents=True, exist_ok=True)
         json_path.write_text(
@@ -326,6 +364,8 @@ async def run(args: argparse.Namespace) -> int:
         if not r["passed"]:
             print(f"  FAIL {r['id']}: {r['failure']} | {md_escape(r['answer'], 80)}")
     print(f"Report written to {output_path}")
+    if csv_path:
+        print(f"CSV written to {csv_path}")
     return 0 if metrics["overall_pass_rate"] >= args.min_pass_rate else 1
 
 
@@ -335,6 +375,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Evaluate FreePlay's AI layer.")
     parser.add_argument("--live", action="store_true", help="Call real Gemini (needs backend/.env).")
     parser.add_argument("--output", default=str(REPO_ROOT / "docs" / "ai_eval_report.md"))
+    parser.add_argument(
+        "--csv",
+        nargs="?",
+        const=str(REPO_ROOT / "docs" / "ai_eval_results.csv"),
+        default=str(REPO_ROOT / "docs" / "ai_eval_results.csv"),
+        help="CSV results path (defaults to docs/ai_eval_results.csv).",
+    )
     parser.add_argument("--json", default=None, help="Optional JSON results path.")
     parser.add_argument("--min-pass-rate", type=float, default=0.9)
     return asyncio.run(run(parser.parse_args()))
