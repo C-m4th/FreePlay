@@ -15,6 +15,9 @@ from app.ai.errors import AIError
 from app.core.config import Settings
 
 FALLBACK_MODEL_NAME = "fallback-template"
+# Gemini API enforces a 10s minimum on the X-Server-Timeout header set by HttpOptions.timeout;
+# shorter client deadlines (default 8.0s) are enforced via asyncio.wait_for().
+MIN_SERVER_TIMEOUT_MS = 10_000
 MAX_ERROR_DETAIL_CHARS = 200
 _SECRET_PATTERN = re.compile(
     r"(AIza[A-Za-z0-9_\-]{10,}|(?i:(?:api[_-]?key|key)\s*[:=]\s*[^\s&\"',}]+))"
@@ -60,7 +63,10 @@ class GeminiClient:
 
     def _get_sdk_client(self) -> Any:
         if self._sdk_client is None:
-            timeout_ms = int(self._settings.gemini_timeout_seconds * 1000)
+            timeout_ms = max(
+                MIN_SERVER_TIMEOUT_MS,
+                int(self._settings.gemini_timeout_seconds * 1000),
+            )
             self._sdk_client = genai.Client(
                 api_key=(self._settings.gemini_api_key or "").strip(),
                 http_options=types.HttpOptions(

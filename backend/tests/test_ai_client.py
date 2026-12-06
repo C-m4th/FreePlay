@@ -137,3 +137,28 @@ async def test_error_detail_is_sanitized_redacted_and_truncated(ai_settings: Set
     assert ai_settings.gemini_api_key not in detail
     assert "AIzaSyFakeLeakToken123456789" not in detail
     assert "[REDACTED]" in detail
+
+
+def test_sdk_client_clamps_http_timeout_to_minimum_10s(
+    ai_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: list[dict[str, object]] = []
+
+    def _fake_client(*, api_key: str, http_options: object) -> object:
+        captured.append({"api_key": api_key, "http_options": http_options})
+        return object()
+
+    monkeypatch.setattr("app.ai.client.genai.Client", _fake_client)
+
+    default_8s = ai_settings.model_copy(update={"gemini_timeout_seconds": 8.0})
+    GeminiClient(default_8s)._get_sdk_client()
+    assert captured[-1]["http_options"].timeout == 10_000  # type: ignore[attr-defined]
+    assert captured[-1]["http_options"].retry_options.attempts == 1  # type: ignore[attr-defined]
+
+    low_timeout = ai_settings.model_copy(update={"gemini_timeout_seconds": 0.6})
+    GeminiClient(low_timeout)._get_sdk_client()
+    assert captured[-1]["http_options"].timeout == 10_000  # type: ignore[attr-defined]
+
+    high_timeout = ai_settings.model_copy(update={"gemini_timeout_seconds": 15.0})
+    GeminiClient(high_timeout)._get_sdk_client()
+    assert captured[-1]["http_options"].timeout == 15_000  # type: ignore[attr-defined]
