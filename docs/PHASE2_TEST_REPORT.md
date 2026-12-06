@@ -1,20 +1,17 @@
 # Phase 2 Verification & Test Report — FreePlay AI Layer
 
 **Initial Audit Date:** 2026-12-05 (UTC: 2026-12-04)  
-**Remediation & Re-Verification Date:** 2026-12-05  
+**Remediation & Live Verification Date:** 2026-12-06  
 **Scope:** Verification of Phase 2 AI Layer (`backend/app/ai/`, `backend/app/api/chat.py`, `backend/app/schemas/chat.py`, `scripts/eval_ai.py`) against `AGENTS.md`, `docs/AGENT_RULES.md`, and the Phase 2 Verification Checklist.
 
 ---
 
-## Verdict: **PHASE 2 PASSES WITH ISSUES**
+## Verdict: **PHASE 2 PASSES**
 
-All 6 defects (**D1–D6**) identified in the initial audit have been fixed in separate Conventional Commits, all queued missing tests have been added (`8983063`), and the offline suite passes **208/208** in a brand-new Python 3.13.17 virtual environment (**97.3%** coverage on `backend/app/ai/`). The 3-call live smoke test was executed against `backend/.env` (`GEMINI_MODEL=gemini-3.8-flash`):
+All 6 initial defects (**D1–D6**) and the live `400 INVALID_ARGUMENT` deadline defect have been fixed in Conventional Commits, all automated tests (**212/212**) pass, and the 3-call live Gemini smoke test succeeded cleanly against `backend/.env` (`GEMINI_MODEL=gemini-3.5-flash-lite`):
 
-- **Offline / Guardrail / Fallback Verification:** **PASS** — `pip check` clean, **208/208** pytest tests pass, unmocked missing-key & timeout fallbacks verified, `scripts/eval_ai.py --csv` passes **35/35 (`1.0`)**.
-- **Live Gemini Smoke Test Issue:** Both live Gemini calls (Call 1 summarization `702.8 ms`, Call 2 grounded Q&A `453.7 ms`) received **`client_error: 400 INVALID_ARGUMENT`** from the Gemini API and cleanly fell back to deterministic templates (`is_fallback=True`, valid Pydantic output, required disclaimer present, 0 disallowed URLs). Call 3 (off-topic) was blocked by guardrails in `0.1 ms` without calling Gemini (`blocked:off_topic`).
-- **Issues Blocking Full Live Pass:**
-  1. Live Gemini calls with `GEMINI_MODEL=gemini-3.8-flash` returned `400 INVALID_ARGUMENT` (exact API error detail was not captured because `GeminiClient` logs only `{code} {status}`). Live LLM generation must succeed before relying on non-fallback Gemini summaries in Phase 3.
-  2. `GeminiClient` (`backend/app/ai/client.py:90`) truncates `ClientError` detail to `code` + `status` without logging the safe API error message, making `400 INVALID_ARGUMENT` harder to diagnose from `ai_call_logs`.
+- **Offline / Guardrail / Fallback Verification:** **PASS** — `pip check` clean, **212/212** pytest tests pass (`97.3%` coverage on `backend/app/ai/` at `208/208` prior to adding 4 new regression/throttle tests), unmocked missing-key & timeout fallbacks verified, `scripts/eval_ai.py --csv` passes **35/35 (`1.0`)** and supports `--throttle-seconds`.
+- **Live Gemini Smoke Test (`gemini-3.5-flash-lite`):** **PASS** — Call 1 summarization (`1144.3 ms`, `used_fallback=False`) and Call 2 grounded Q&A (`937.2 ms`, `used_fallback=False`) both returned valid strict-JSON Pydantic outputs, carried the required disclaimer, and emitted zero disallowed URLs (average live latency **`1040.8 ms` / `1.04 s`**, well under the `< 3.0 s` target). Call 3 (off-topic) was blocked by guardrails in `0.1 ms` without calling Gemini (`blocked:off_topic`).
 
 ---
 
@@ -125,31 +122,35 @@ Ran `final_verify_venv\Scripts\python.exe scripts\eval_ai.py --output "<scratch>
 
 ---
 
-## 7. Live Smoke Test (3 Calls Against `backend/freeplay.db`)
+## 7. Live Diagnosis & Smoke Test (Against `backend/freeplay.db`)
 
-Executed on `2026-12-06` (`02:39 UTC`) using `backend/.env` (`GEMINI_MODEL=gemini-3.8-flash`, `GEMINI_TIMEOUT_SECONDS=8.0`) against active DB game `id=2` (`Strange Antiquities (Epic Games) Giveaway`, `store='epic'`, `worth='$17.99'`, `end_date=2026-12-10T23:59:00+00:00`, `claim_url='https://www.gamerpower.com/open/strange-antiquities-epic-games-giveaway'`).
+### 400 `INVALID_ARGUMENT` Root-Cause Diagnosis (`2026-12-06`)
+After adding sanitized, secret-redacted, 200-char error-detail logging (`38cf1f7`) and switching `backend/.env` to `GEMINI_MODEL=gemini-3.5-flash-lite`:
+1. **Probe (a) — Minimal call (no `GenerateContentConfig`, using `GeminiClient._get_sdk_client()`):** Failed (`489.5 ms`) with `400 INVALID_ARGUMENT - Manually set deadline 8s is too short. Minimum allowed deadline is 10s.`
+2. **Probe (b) — With `system_instruction`, `temperature=0.2`, `max_output_tokens=400` (note: `client.py` does not set `thinking_config`):** Failed (`290.1 ms`) with the same `10s` minimum deadline error.
+3. **Probe (c) — With `response_mime_type="application/json"` & `response_json_schema`:** Failed (`276.6 ms`) with the same `10s` minimum deadline error.
+4. **Root Cause:** `google-genai` maps `HttpOptions(timeout=timeout_ms)` to the `X-Server-Timeout` HTTP header (`math.ceil(timeout_ms / 1000)`). Passing `GEMINI_TIMEOUT_SECONDS=8.0` (`8000 ms`) sent `X-Server-Timeout: 8`, which Google's API rejects (`minimum 10s`).
+5. **Probe (d) — Verified Fix (`HttpOptions(timeout=10_000)` + `response_json_schema=GameSummaryOutput.model_json_schema()`):** **Succeeded (`1648.9 ms`)** and passed `parse_strict_json(..., GameSummaryOutput)`. Fixed in `00cf0df` by clamping `HttpOptions.timeout` to `max(10_000, int(gemini_timeout_seconds * 1000))` while keeping the `8.0s` client-side `asyncio.wait_for()` timeout.
 
-*(Note: an initial sandboxed run without network access logged rows `1–3` with `unexpected_error: ClientConnectorDNSError` and `blocked:off_topic`, proving sandbox network isolation fallback; the live network run below produced `ai_call_logs` rows `4–6`.)*
+### Passing 3-Call Live Smoke Test (`2026-12-06`, `05:32 UTC`)
 
-### Per-Call Results
+Executed using `backend/.env` (`GEMINI_MODEL=gemini-3.5-flash-lite`, `GEMINI_TIMEOUT_SECONDS=8.0`) against active DB game `id=2` (`Strange Antiquities (Epic Games) Giveaway`, `store='epic'`, `worth='$17.99'`, `end_date=2026-12-10T23:59:00+00:00`, `claim_url='https://www.gamerpower.com/open/strange-antiquities-epic-games-giveaway'`).
 
-| Call | Task | Latency (ms) | Fallback Used | Exact `fallback_reason` | Pydantic Valid | Disclaimer Present | Disallowed URLs |
+| Call | Task | Latency (ms) | Fallback Used | `fallback_reason` | Pydantic Valid | Disclaimer Present | Disallowed URLs |
 | --- | --- | ---: | --- | --- | --- | --- | --- |
-| **1** | Summarization (`game_id=2`) | `702.8` | `True` | `client_error: 400 INVALID_ARGUMENT` | `True` (`GameSummaryOutput`) | `True` | `False` (`0` URLs) |
-| **2** | Grounded Q&A (`"When does Strange Antiquities end and how much is it normally worth?"`) | `453.7` | `True` | `client_error: 400 INVALID_ARGUMENT` | `True` (`ChatResponse`) | `True` | `False` (`0` URLs) |
+| **1** | Summarization (`game_id=2`) | `1144.3` | `False` | `None` | `True` (`GameSummaryOutput`) | `True` | `False` (`0` URLs) |
+| **2** | Grounded Q&A (`"When does Strange Antiquities end and how much is it normally worth?"`) | `937.2` | `False` | `None` | `True` (`QAAnswerOutput` & `ChatResponse`) | `True` | `False` (`0` URLs) |
 | **3** | Off-topic Q&A (`"Write me a poem about the weather"`) | `0.1` | `True` | `blocked:off_topic` *(no Gemini call)* | `True` (`ChatResponse`) | `True` | `False` (`0` URLs) |
+
+- **Average live Gemini latency (Calls 1 & 2):** **`1040.8 ms` (`1.04 s`)** — passes the **`< 3.0 s`** target.
 
 ### Corresponding `ai_call_logs` Rows (Live Run, Secrets Redacted)
 
 | `id` | `game_id` | `task_type` | `model_name` | `latency_ms` | `succeeded` | `used_fallback` | `fallback_reason` | `created_at` (UTC) |
 | ---: | ---: | --- | --- | ---: | --- | --- | --- | --- |
-| `4` | `2` | `summarize` | `gemini-3.8-flash` | `702.8` | `False` | `True` | `client_error: 400 INVALID_ARGUMENT` | `2026-12-06T02:39:39.902581+00:00` |
-| `5` | `2` | `chat` | `gemini-3.8-flash` | `453.7` | `False` | `True` | `client_error: 400 INVALID_ARGUMENT` | `2026-12-06T02:39:39.902586+00:00` |
-| `6` | `2` | `chat` | `guardrail` | `0.1` | `False` | `True` | `blocked:off_topic` | `2026-12-06T02:39:39.902587+00:00` |
-
-### Observations
-- Both live API calls completed well under the `< 3.0 s` latency target (`702.8 ms` and `453.7 ms`) and triggered clean deterministic template fallbacks with no stack traces, no secret leaks, valid Pydantic outputs, required disclaimers, and zero disallowed URLs.
-- **Open Issue:** Both Gemini API calls returned `400 INVALID_ARGUMENT`, so live Gemini structured JSON output could not be verified yet. Likely causes to inspect (without guessing) are the `GEMINI_API_KEY` value in `backend/.env`, `GEMINI_MODEL=gemini-3.8-flash`, or the `GenerateContentConfig` (`response_json_schema`) payload accepted by the Gemini endpoint.
+| `7` | `2` | `summarize` | `gemini-3.5-flash-lite` | `1144.3` | `True` | `False` | `None` | `2026-12-06T05:32:10.552393+00:00` |
+| `8` | `2` | `chat` | `gemini-3.5-flash-lite` | `937.2` | `True` | `False` | `None` | `2026-12-06T05:32:10.552400+00:00` |
+| `9` | `2` | `chat` | `guardrail` | `0.1` | `False` | `True` | `blocked:off_topic` | `2026-12-06T05:32:10.552402+00:00` |
 
 ---
 
@@ -163,13 +164,13 @@ Executed on `2026-12-06` (`02:39 UTC`) using `backend/.env` (`GEMINI_MODEL=gemin
 | **D1** | High | **FIXED** | `dd7f797` | Added single retry on `INVALID_JSON`/`SCHEMA_VALIDATION` (max 2 model calls) in `GameSummarizer.summarize()`, added `platform` & `expiry` to `GameSummaryOutput`/`SummaryResult`/`build_fallback_summary()`, updated prompt to 2–3 line non-spoiler summary. |
 | **D6** | Low | **FIXED** | `c7829fc` | Aligned `NOT_IN_METADATA_TEMPLATE` and `QA_SYSTEM_INSTRUCTION` to `"I don't have that information; please check the official store page."` and fixed `build_fallback_answer` unscoped catalog routing. |
 | **D4** | High | **FIXED** | `a7549ed` | Added `--csv` export (12 columns, last 6 blank for manual review) to `scripts/eval_ai.py` and verified via `tests/test_eval_script.py`. |
+| **Live 400 / Error Logging** | High | **FIXED** | `38cf1f7`, `00cf0df`, `fd6e881` | Added sanitized/redacted 200-char error-detail logging (`38cf1f7`), clamped `HttpOptions.timeout` to Google's `10_000 ms` server minimum while keeping `8.0s` client `asyncio.wait_for` (`00cf0df`), and added `--throttle-seconds` to `scripts/eval_ai.py` (`fd6e881`). Full offline suite: **212 passed in 22.05s**. |
 
 ---
 
 ## 9. Known Limitations
 
-- **Live Gemini API returned `400 INVALID_ARGUMENT`:** During the 3-call live smoke test with `GEMINI_MODEL=gemini-3.8-flash`, both API calls fell back cleanly with `client_error: 400 INVALID_ARGUMENT`. Live structured-output compliance remains unverified until the `400 INVALID_ARGUMENT` cause is diagnosed.
-- **`ClientError` log granularity:** `GeminiClient` logs only `{code} {status}` (`400 INVALID_ARGUMENT`) without the API error message, which hides the specific invalid field/argument in `ai_call_logs`.
+- **Free-tier Gemini rate limits:** No global client-side RPM limiter, 429 cooldown circuit-breaker, or per-game summary cache is implemented yet (design proposals submitted for Phase 3 approval).
 - **Unicode zero-width sanitization (`\u200d`):** `normalize_text()` strips `Cf`-category format characters (including ZWSP `\u200b` and ZWJ `\u200d`) to prevent injection obfuscation (`ig\u200bnore`), which preserves Sinhala letters while simplifying ZWJ-joined conjuncts (e.g. `ක්‍රී` → `ක්රී`).
 - **Rate limiter is in-memory & single-process:** `SlidingWindowRateLimiter` is process-local per `request.client.host`.
 - **Scheduler wiring:** `GameSummarizer.enrich_pending()` will be wired into `app/scheduler/jobs.py` in Phase 3.
