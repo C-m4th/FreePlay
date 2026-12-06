@@ -1,6 +1,7 @@
 """Thin async wrapper around the official google-genai SDK with typed error mapping."""
 
 import asyncio
+import re
 from typing import Any
 
 import httpx
@@ -14,6 +15,10 @@ from app.ai.errors import AIError
 from app.core.config import Settings
 
 FALLBACK_MODEL_NAME = "fallback-template"
+MAX_ERROR_DETAIL_CHARS = 200
+_SECRET_PATTERN = re.compile(
+    r"(AIza[A-Za-z0-9_\-]{10,}|(?i:(?:api[_-]?key|key)\s*[:=]\s*[^\s&\"',}]+))"
+)
 
 
 class GeminiClient:
@@ -32,6 +37,26 @@ class GeminiClient:
         if self.is_configured and self._settings.gemini_model:
             return self._settings.gemini_model.strip()
         return FALLBACK_MODEL_NAME
+
+    def _sanitize_error_detail(self, exc: Exception) -> str:
+        """Build a secret-free, single-line, 200-char max error summary for telemetry."""
+        code = getattr(exc, "code", None)
+        status = str(getattr(exc, "status", "") or "").strip()
+        message = str(getattr(exc, "message", None) or "").strip()
+        prefix = f"{code if code is not None else ''} {status}".strip()
+        if prefix and message:
+            raw = f"{prefix} - {message}"
+        else:
+            raw = prefix or message or str(exc) or type(exc).__name__
+
+        cleaned = re.sub(r"\s+", " ", raw).strip()
+        configured_key = (self._settings.gemini_api_key or "").strip()
+        if len(configured_key) >= 6:
+            cleaned = cleaned.replace(configured_key, "[REDACTED]")
+        cleaned = _SECRET_PATTERN.sub("[REDACTED]", cleaned)
+        if len(cleaned) > MAX_ERROR_DETAIL_CHARS:
+            cleaned = cleaned[: MAX_ERROR_DETAIL_CHARS - 3].rstrip() + "..."
+        return cleaned
 
     def _get_sdk_client(self) -> Any:
         if self._sdk_client is None:
@@ -83,18 +108,16 @@ class GeminiClient:
         except genai_errors.ClientError as exc:
             code = getattr(exc, "code", None)
             status = str(getattr(exc, "status", "") or "")
+            detail = self._sanitize_error_detail(exc)
             if code == 429 or status == "RESOURCE_EXHAUSTED":
-                raise AIError(ai_errors.QUOTA_EXCEEDED, f"{code} {status}".strip()) from exc
+                raise AIError(ai_errors.QUOTA_EXCEEDED, detail) from exc
             if code in (401, 403):
-                raise AIError(ai_errors.AUTH_ERROR, f"{code} {status}".strip()) from exc
-            raise AIError(ai_errors.CLIENT_ERROR, f"{code} {status}".strip()) from exc
+                raise AIError(ai_errors.AUTH_ERROR, detail) from exc
+            raise AIError(ai_errors.CLIENT_ERROR, detail) from exc
         except genai_errors.ServerError as exc:
-            code = getattr(exc, "code", None)
-            status = str(getattr(exc, "status", "") or "")
-            raise AIError(ai_errors.SERVER_ERROR, f"{code} {status}".strip()) from exc
+            raise AIError(ai_errors.SERVER_ERROR, self._sanitize_error_detail(exc)) from exc
         except genai_errors.APIError as exc:
-            code = getattr(exc, "code", None)
-            raise AIError(ai_errors.CLIENT_ERROR, str(code)) from exc
+            raise AIError(ai_errors.CLIENT_ERROR, self._sanitize_error_detail(exc)) from exc
         except httpx.HTTPError as exc:
             raise AIError(ai_errors.NETWORK_ERROR, type(exc).__name__) from exc
         except Exception as exc:  # noqa: BLE001 - never let SDK surprises escape

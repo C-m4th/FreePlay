@@ -114,3 +114,26 @@ async def test_success_sends_model_and_json_config(ai_settings: Settings) -> Non
     assert call["model"] == "gemini-test-model"
     assert call["config"].response_mime_type == "application/json"
     assert call["config"].system_instruction == "sys"
+
+
+async def test_error_detail_is_sanitized_redacted_and_truncated(ai_settings: Settings) -> None:
+    msg = (
+        f"Invalid schema field additionalProperties with key={ai_settings.gemini_api_key} "
+        f"and AIzaSyFakeLeakToken123456789 " + ("x" * 260)
+    )
+    exc = genai_errors.ClientError(
+        400, {"error": {"code": 400, "status": "INVALID_ARGUMENT", "message": msg}}
+    )
+    client = GeminiClient(ai_settings, sdk_client=FakeSDK(raise_(exc)))
+    with pytest.raises(AIError) as info:
+        await _call(client)
+
+    detail = info.value.detail
+    assert info.value.reason == "client_error"
+    assert detail is not None
+    assert len(detail) <= 200
+    assert detail.endswith("...")
+    assert "additionalProperties" in detail
+    assert ai_settings.gemini_api_key not in detail
+    assert "AIzaSyFakeLeakToken123456789" not in detail
+    assert "[REDACTED]" in detail
