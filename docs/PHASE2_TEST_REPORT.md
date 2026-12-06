@@ -8,9 +8,10 @@
 
 ## Verdict: **PHASE 2 PASSES**
 
-All 6 initial defects (**D1–D6**) and the live `400 INVALID_ARGUMENT` deadline defect have been fixed in Conventional Commits, all automated tests (**212/212**) pass, and the 3-call live Gemini smoke test succeeded cleanly against `backend/.env` (`GEMINI_MODEL=gemini-3.5-flash-lite`):
+All 6 initial defects (**D1–D6**), the live `400 INVALID_ARGUMENT` deadline defect, and the free-tier resilience controls have been fixed/implemented in Conventional Commits, all automated tests (**227/227**) pass, `ruff check` passes with **0 errors** on all modified AI/config files, and the 3-call live Gemini smoke test succeeded cleanly against `backend/.env` (`GEMINI_MODEL=gemini-3.5-flash-lite`):
 
-- **Offline / Guardrail / Fallback Verification:** **PASS** — `pip check` clean, **212/212** pytest tests pass (`97.3%` coverage on `backend/app/ai/` at `208/208` prior to adding 4 new regression/throttle tests), unmocked missing-key & timeout fallbacks verified, `scripts/eval_ai.py --csv` passes **35/35 (`1.0`)** and supports `--throttle-seconds`.
+- **Offline / Guardrail / Fallback / Resilience Verification:** **PASS** — `pip check` clean, **227/227** pytest tests pass (`ruff` clean on all changed files), unmocked missing-key & timeout fallbacks verified, `scripts/eval_ai.py --csv` passes **35/35 (`1.0`)** and supports `--throttle-seconds`.
+- **Free-Tier Controls Added:** Per-process `GEMINI_MAX_RPM` limiter (default `12`, `GEMINI_SUMMARY_RESERVED_RPM=3`), `429` cooldown circuit-breaker (`60s` minute / `600s` daily), and DB-backed summary reuse (`ai_is_fallback=False` reused, `True` retried only when cooldown is inactive).
 - **Live Gemini Smoke Test (`gemini-3.5-flash-lite`):** **PASS** — Call 1 summarization (`1144.3 ms`, `used_fallback=False`) and Call 2 grounded Q&A (`937.2 ms`, `used_fallback=False`) both returned valid strict-JSON Pydantic outputs, carried the required disclaimer, and emitted zero disallowed URLs (average live latency **`1040.8 ms` / `1.04 s`**, well under the `< 3.0 s` target). Call 3 (off-topic) was blocked by guardrails in `0.1 ms` without calling Gemini (`blocked:off_topic`).
 
 ---
@@ -164,13 +165,13 @@ Executed using `backend/.env` (`GEMINI_MODEL=gemini-3.5-flash-lite`, `GEMINI_TIM
 | **D1** | High | **FIXED** | `dd7f797` | Added single retry on `INVALID_JSON`/`SCHEMA_VALIDATION` (max 2 model calls) in `GameSummarizer.summarize()`, added `platform` & `expiry` to `GameSummaryOutput`/`SummaryResult`/`build_fallback_summary()`, updated prompt to 2–3 line non-spoiler summary. |
 | **D6** | Low | **FIXED** | `c7829fc` | Aligned `NOT_IN_METADATA_TEMPLATE` and `QA_SYSTEM_INSTRUCTION` to `"I don't have that information; please check the official store page."` and fixed `build_fallback_answer` unscoped catalog routing. |
 | **D4** | High | **FIXED** | `a7549ed` | Added `--csv` export (12 columns, last 6 blank for manual review) to `scripts/eval_ai.py` and verified via `tests/test_eval_script.py`. |
-| **Live 400 / Error Logging** | High | **FIXED** | `38cf1f7`, `00cf0df`, `fd6e881` | Added sanitized/redacted 200-char error-detail logging (`38cf1f7`), clamped `HttpOptions.timeout` to Google's `10_000 ms` server minimum while keeping `8.0s` client `asyncio.wait_for` (`00cf0df`), and added `--throttle-seconds` to `scripts/eval_ai.py` (`fd6e881`). Full offline suite: **212 passed in 22.05s**. |
+| **Live 400 / Error Logging** | High | **FIXED** | `38cf1f7`, `00cf0df`, `fd6e881` | Added sanitized/redacted 200-char error-detail logging (`38cf1f7`), clamped `HttpOptions.timeout` to Google's `10_000 ms` server minimum while keeping `8.0s` client `asyncio.wait_for` (`00cf0df`), and added `--throttle-seconds` to `scripts/eval_ai.py` (`fd6e881`). |
+| **Free-Tier Resilience** | Enhancement | **IMPLEMENTED** | `7c6febf`, `ab24709`, `1e7c384` | Added per-process `GEMINI_MAX_RPM` limiter (`12`, `3` reserved for summarization), `429` minute (`60s`) / daily (`600s`) cooldown circuit-breaker, and DB-backed summary reuse (retries fallback summaries only when cooldown is inactive). Full offline suite: **227 passed in 22.58s**; `ruff` clean on all changed files. |
 
 ---
 
 ## 9. Known Limitations
 
-- **Free-tier Gemini rate limits:** No global client-side RPM limiter, 429 cooldown circuit-breaker, or per-game summary cache is implemented yet (design proposals submitted for Phase 3 approval).
+- **Single-worker RPM/cooldown assumption:** Both `GeminiRpmLimiter` (`GEMINI_MAX_RPM`) and the `429` cooldown state on `GeminiClient` (as well as `SlidingWindowRateLimiter` for `/api/chat`) are in-memory per process and assume a single Uvicorn worker.
 - **Unicode zero-width sanitization (`\u200d`):** `normalize_text()` strips `Cf`-category format characters (including ZWSP `\u200b` and ZWJ `\u200d`) to prevent injection obfuscation (`ig\u200bnore`), which preserves Sinhala letters while simplifying ZWJ-joined conjuncts (e.g. `ක්‍රී` → `ක්රී`).
-- **Rate limiter is in-memory & single-process:** `SlidingWindowRateLimiter` is process-local per `request.client.host`.
 - **Scheduler wiring:** `GameSummarizer.enrich_pending()` will be wired into `app/scheduler/jobs.py` in Phase 3.

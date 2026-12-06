@@ -79,7 +79,8 @@ Modules in `backend/app/ai/`: `client.py` (Gemini SDK wrapper, typed errors), `s
 | Fallback reason | Cause |
 | :--- | :--- |
 | `missing_api_key` | `GEMINI_API_KEY`/`GEMINI_MODEL` not set (no SDK call is made) |
-| `timeout`, `server_error`, `quota_exceeded`, `auth_error`, `client_error`, `network_error` | Gemini/API failure |
+| `quota_exceeded` (`client_rpm_limit:*`, `minute_quota:*`, `daily_quota:*`, `cooldown_active:*`) | Client RPM budget, `429` quota error, or active cooldown circuit-breaker |
+| `timeout`, `server_error`, `auth_error`, `client_error`, `network_error` | Gemini/API failure |
 | `empty_response`, `invalid_json`, `schema_validation` | Output not valid strict JSON for the schema |
 | `output_guardrail`, `ungrounded_answer` | Output contained injection text/secret, or cited metadata that is absent |
 | `blocked:prompt_injection`, `blocked:off_topic`, `no_context` | Guardrail decisions (no model call) |
@@ -93,11 +94,19 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/chat -ContentType 
 
 Response: `{answer, status, game_ids, is_fallback, disclaimer}` where `status` is `answered`, `not_in_metadata`, `off_topic` or `blocked`. Errors: `404` unknown `game_id`, `422` invalid body (empty or over 500 chars), `429` rate limit (`CHAT_RATE_LIMIT_PER_MINUTE`). Every answer ends with the AI-assisted/automated disclaimer.
 
+### Free-Tier Quota Protection & Privacy Note
+
+- **Default Model (`gemini-3.5-flash-lite`):** Selected as the default in `backend/.env.example` because the Google AI Studio free tier allows **15 requests/min and 500 requests/day** on `gemini-3.5-flash-lite` (vs. 5 requests/min and 20 requests/day on `gemini-3.8-flash`).
+- **Per-Process RPM Limiter (`GEMINI_MAX_RPM`):** Defaults to `12` RPM (`0` disables) with `GEMINI_SUMMARY_RESERVED_RPM=3` reserved for background summarization so chat bursts cannot starve scheduler enrichment. This limiter is **in-memory per process and assumes a single Uvicorn worker**.
+- **429 Cooldown Circuit-Breaker:** On HTTP `429` / `RESOURCE_EXHAUSTED`, calls route straight to deterministic templates for `GEMINI_COOLDOWN_SECONDS=60` (per-minute limits) or `GEMINI_DAILY_COOLDOWN_SECONDS=600` (when the error indicates a daily quota limit).
+- **DB-Backed Summary Reuse:** `GameSummarizer` skips Gemini when `game.ai_summary` is already stored with `ai_is_fallback=False`, and only retries stored fallback summaries once cooldown is inactive.
+- **Free-Tier Privacy Note:** On the Google AI Studio free tier, prompts and responses sent to Gemini may be used by Google to improve its products. FreePlay strictly limits Gemini payloads to public game giveaway metadata and user gaming questions — never sending PII, emails, phone numbers, chat IDs, or secrets.
+
 ### AI Evaluation Benchmark
 
 ```powershell
-backend\.venv\Scripts\python.exe scripts\eval_ai.py          # offline (template fallback), writes docs\ai_eval_report.md
-backend\.venv\Scripts\python.exe scripts\eval_ai.py --live   # real Gemini using backend\.env
+backend\.venv\Scripts\python.exe scripts\eval_ai.py                              # offline (template fallback), writes docs\ai_eval_report.md + docs\ai_eval_results.csv
+backend\.venv\Scripts\python.exe scripts\eval_ai.py --live --throttle-seconds 4.5  # real Gemini (15 RPM safe)
 ```
 
 ---
@@ -136,7 +145,7 @@ Generate a secure Argon2id admin password hash and JWT secret, then paste them i
 .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
 ```
 
-*(Leaving `GEMINI_API_KEY` blank is completely safe — FreePlay boots and runs in deterministic template-fallback mode. When enabled, `GEMINI_MODEL` is read strictly from `.env`, e.g. `gemini-3.8-flash` or `gemini-3.5-flash-lite`.)*
+*(Leaving `GEMINI_API_KEY` blank is completely safe — FreePlay boots and runs in deterministic template-fallback mode. When enabled, `GEMINI_MODEL` is read strictly from `.env` — default `gemini-3.5-flash-lite` for its higher 15 RPM / 500 RPD free-tier quota.)*
 
 ### 3. Run the Automated Tests
 
