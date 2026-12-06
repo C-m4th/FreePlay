@@ -1,10 +1,10 @@
 r"""Benchmark FreePlay's AI layer (grounded Q&A, guardrails, summaries).
 
 Usage (from the repo root, Windows PowerShell):
-    backend\.venv\Scripts\python.exe scripts\eval_ai.py                # offline, no network
-    backend\.venv\Scripts\python.exe scripts\eval_ai.py --live         # real Gemini (needs backend\.env)
+    backend\.venv\Scripts\python.exe scripts\eval_ai.py                              # offline, no network
+    backend\.venv\Scripts\python.exe scripts\eval_ai.py --live --throttle-seconds 4.5  # real Gemini (15 RPM safe)
 
-Exit codes: 0 = pass rate >= --min-pass-rate, 1 = below threshold, 2 = --live without AI config.
+Exit codes: 0 = pass rate >= --min-pass-rate, 1 = below threshold, 2 = invalid CLI args or --live without AI config.
 """
 
 import argparse
@@ -169,6 +169,9 @@ async def run(args: argparse.Namespace) -> int:
     import logging
 
     logging.getLogger("freeplay").setLevel(logging.CRITICAL)  # keep benchmark output readable
+    if args.throttle_seconds < 0:
+        print("--throttle-seconds must be >= 0")
+        return 2
     output_path = Path(args.output).resolve()
     csv_path = Path(args.csv).resolve() if args.csv else None
     json_path = Path(args.json).resolve() if args.json else None
@@ -226,7 +229,11 @@ async def run(args: argparse.Namespace) -> int:
                 games[key] = game
             session.commit()
 
+            call_index = 0
             for case in build_cases():
+                if call_index > 0 and args.throttle_seconds > 0:
+                    await asyncio.sleep(args.throttle_seconds)
+                call_index += 1
                 game_id = games[case.game].id if case.game else None
                 result = await qa.answer(session, question=case.question, game_id=game_id)
                 session.commit()
@@ -251,7 +258,13 @@ async def run(args: argparse.Namespace) -> int:
                 )
 
             for key, game in games.items():
+                if call_index > 0 and args.throttle_seconds > 0:
+                    await asyncio.sleep(args.throttle_seconds)
+                call_index += 1
                 first = await summarizer.summarize(game, session=session)
+                if args.throttle_seconds > 0:
+                    await asyncio.sleep(args.throttle_seconds)
+                call_index += 1
                 second = await summarizer.summarize(game, session=session)
                 session.commit()
                 latencies.append(first.latency_ms)
@@ -383,6 +396,12 @@ def main() -> int:
         help="CSV results path (defaults to docs/ai_eval_results.csv).",
     )
     parser.add_argument("--json", default=None, help="Optional JSON results path.")
+    parser.add_argument(
+        "--throttle-seconds",
+        type=float,
+        default=0.0,
+        help="Optional delay in seconds between benchmark calls (e.g. 4.5 for 15 RPM free tier).",
+    )
     parser.add_argument("--min-pass-rate", type=float, default=0.9)
     return asyncio.run(run(parser.parse_args()))
 

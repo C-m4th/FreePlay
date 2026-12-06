@@ -61,3 +61,44 @@ def test_eval_script_offline_passes_and_writes_csv(tmp_path: Path) -> None:
         assert float(row["latency_ms"]) >= 0.0
         for col in manual_cols:
             assert row[col] == ""
+
+
+def test_eval_script_throttle_seconds_flag(tmp_path: Path) -> None:
+    report = tmp_path / "t.md"
+    csv_path = tmp_path / "t.csv"
+    ok_proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "eval_ai.py"),
+            "--output",
+            str(report),
+            "--csv",
+            str(csv_path),
+            "--throttle-seconds",
+            "0.001",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert ok_proc.returncode == 0, ok_proc.stdout + ok_proc.stderr
+    assert report.exists() and csv_path.exists()
+
+    bad_proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "eval_ai.py"),
+            "--output",
+            str(report),
+            "--csv",
+            str(csv_path),
+            "--throttle-seconds",
+            "-1",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert bad_proc.returncode == 2
