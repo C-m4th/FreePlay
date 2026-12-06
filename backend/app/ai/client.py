@@ -6,7 +6,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from google import genai
@@ -26,6 +26,15 @@ MAX_ERROR_DETAIL_CHARS = 200
 _SECRET_PATTERN = re.compile(
     r"(AIza[A-Za-z0-9_\-]{10,}|(?i:(?:api[_-]?key|key)\s*[:=]\s*[^\s&\"',}]+))"
 )
+_DAILY_QUOTA_PATTERN = re.compile(
+    r"(?:per[_\s-]?day|daily|requestsperday|\brpd\b)",
+    re.IGNORECASE,
+)
+
+
+def classify_quota_kind(detail: str) -> Literal["daily", "minute"]:
+    """Distinguish daily quota exhaustion from per-minute rate limits."""
+    return "daily" if _DAILY_QUOTA_PATTERN.search(detail or "") else "minute"
 
 
 class GeminiRpmLimiter:
@@ -95,6 +104,37 @@ class GeminiClient:
             settings.gemini_summary_reserved_rpm,
             clock=clock,
         )
+        self._cooldown_lock = threading.Lock()
+        self._cooldown_until: float = 0.0
+        self._cooldown_kind: Literal["daily", "minute"] | None = None
+
+    @property
+    def cooldown_kind(self) -> Literal["daily", "minute"] | None:
+        """Return active cooldown kind ('minute' or 'daily'), or None when inactive."""
+        now = self._clock()
+        with self._cooldown_lock:
+            if self._cooldown_until > 0.0 and now < self._cooldown_until:
+                return self._cooldown_kind
+            self._cooldown_until = 0.0
+            self._cooldown_kind = None
+            return None
+
+    @property
+    def is_in_cooldown(self) -> bool:
+        """True while a 429 cooldown circuit-breaker is active."""
+        return self.cooldown_kind is not None
+
+    def _activate_cooldown(self, kind: Literal["daily", "minute"]) -> None:
+        duration = (
+            self._settings.gemini_daily_cooldown_seconds
+            if kind == "daily"
+            else self._settings.gemini_cooldown_seconds
+        )
+        if duration <= 0.0:
+            return
+        with self._cooldown_lock:
+            self._cooldown_until = self._clock() + duration
+            self._cooldown_kind = kind
 
     @property
     def is_configured(self) -> bool:
@@ -155,6 +195,10 @@ class GeminiClient:
         if not self.is_configured:
             raise AIError(ai_errors.MISSING_API_KEY)
 
+        active_kind = self.cooldown_kind
+        if active_kind is not None:
+            raise AIError(ai_errors.QUOTA_EXCEEDED, f"cooldown_active:{active_kind}")
+
         allowed, limit_reason = self._rpm_limiter.allow(task_type)
         if not allowed:
             raise AIError(ai_errors.QUOTA_EXCEEDED, limit_reason)
@@ -186,7 +230,12 @@ class GeminiClient:
             status = str(getattr(exc, "status", "") or "")
             detail = self._sanitize_error_detail(exc)
             if code == 429 or status == "RESOURCE_EXHAUSTED":
-                raise AIError(ai_errors.QUOTA_EXCEEDED, detail) from exc
+                kind = classify_quota_kind(detail)
+                self._activate_cooldown(kind)
+                tagged = f"{kind}_quota: {detail}"
+                if len(tagged) > MAX_ERROR_DETAIL_CHARS:
+                    tagged = tagged[: MAX_ERROR_DETAIL_CHARS - 3].rstrip() + "..."
+                raise AIError(ai_errors.QUOTA_EXCEEDED, tagged) from exc
             if code in (401, 403):
                 raise AIError(ai_errors.AUTH_ERROR, detail) from exc
             raise AIError(ai_errors.CLIENT_ERROR, detail) from exc

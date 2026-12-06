@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     # Per-process Gemini RPM budget (assumes a single Uvicorn worker; 0 disables)
     gemini_max_rpm: int = Field(default=12, ge=0, le=1000)
     gemini_summary_reserved_rpm: int = Field(default=3, ge=0, le=1000)
+    gemini_cooldown_seconds: float = Field(default=60.0, ge=0.0, le=3600.0)
+    gemini_daily_cooldown_seconds: float = Field(default=600.0, ge=0.0, le=86400.0)
 
     # Ingestion & scheduler settings
     enable_scheduler: bool = True

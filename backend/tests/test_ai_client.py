@@ -2,7 +2,7 @@
 
 import httpx
 import pytest
-from app.ai.client import GeminiClient
+from app.ai.client import GeminiClient, classify_quota_kind
 from app.ai.errors import AIError
 from app.ai.schemas import GameSummaryOutput
 from app.core.config import Settings
@@ -244,3 +244,104 @@ async def test_rpm_limiter_reserves_slots_for_summarize_so_chat_cannot_starve(
         )
     assert sum_err.value.reason == "quota_exceeded"
     assert sum_err.value.detail == "client_rpm_limit:global"
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        ("Quota exceeded for GenerateRequestsPerDayPerProjectPerModel", "daily"),
+        ("Requests per day limit reached", "daily"),
+        ("Daily quota exhausted", "daily"),
+        ("RPD exceeded", "daily"),
+        ("429 RESOURCE_EXHAUSTED - Requests per minute exceeded", "minute"),
+        ("429 RESOURCE_EXHAUSTED", "minute"),
+    ],
+)
+def test_classify_quota_kind_daily_vs_minute(detail: str, expected: str) -> None:
+    assert classify_quota_kind(detail) == expected
+
+
+async def test_429_minute_quota_activates_60s_cooldown_and_expires(
+    ai_settings: Settings,
+) -> None:
+    now = [1000.0]
+    err_429 = genai_errors.ClientError(
+        429,
+        {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "RPM limit hit"}},
+    )
+    calls = {"count": 0}
+
+    def _behavior() -> str:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise err_429
+        return '{"ok": true}'
+
+    sdk = FakeSDK(_behavior)
+    client = GeminiClient(ai_settings, sdk_client=sdk, clock=lambda: now[0])
+
+    with pytest.raises(AIError) as first:
+        await _call(client)
+    assert first.value.reason == "quota_exceeded"
+    assert first.value.detail is not None and first.value.detail.startswith("minute_quota:")
+    assert client.is_in_cooldown is True
+    assert client.cooldown_kind == "minute"
+
+    now[0] += 30.0
+    with pytest.raises(AIError) as during:
+        await _call(client)
+    assert during.value.detail == "cooldown_active:minute"
+    assert len(sdk.calls) == 1  # SDK not called during cooldown
+
+    now[0] += 31.0  # t = 1061.0 -> past 60s cooldown
+    assert client.is_in_cooldown is False
+    assert await _call(client) == '{"ok": true}'
+    assert len(sdk.calls) == 2
+
+
+async def test_429_daily_quota_activates_600s_cooldown_and_redacts_secrets(
+    ai_settings: Settings,
+) -> None:
+    now = [2000.0]
+    err_daily = genai_errors.ClientError(
+        429,
+        {
+            "error": {
+                "code": 429,
+                "status": "RESOURCE_EXHAUSTED",
+                "message": (
+                    "GenerateRequestsPerDayPerProjectPerModel exceeded; "
+                    f"key={ai_settings.gemini_api_key}"
+                ),
+            }
+        },
+    )
+    calls = {"count": 0}
+
+    def _behavior() -> str:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise err_daily
+        return '{"ok": true}'
+
+    sdk = FakeSDK(_behavior)
+    client = GeminiClient(ai_settings, sdk_client=sdk, clock=lambda: now[0])
+
+    with pytest.raises(AIError) as first:
+        await _call(client)
+    assert first.value.detail is not None
+    assert first.value.detail.startswith("daily_quota:")
+    assert ai_settings.gemini_api_key not in first.value.detail
+    assert "[REDACTED]" in first.value.detail
+    assert client.cooldown_kind == "daily"
+
+    now[0] += 65.0  # past 60s minute window, still inside 600s daily cooldown
+    with pytest.raises(AIError) as during:
+        await _call(client)
+    assert during.value.detail == "cooldown_active:daily"
+    assert len(sdk.calls) == 1
+
+    now[0] += 536.0  # t = 2601.0 -> past 600s daily cooldown
+    assert client.is_in_cooldown is False
+    assert await _call(client) == '{"ok": true}'
+    assert len(sdk.calls) == 2
