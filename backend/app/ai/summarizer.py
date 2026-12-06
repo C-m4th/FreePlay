@@ -12,7 +12,11 @@ from app.ai.disclaimer import inject_disclaimer
 from app.ai.errors import AIError
 from app.ai.fallback import build_fallback_summary
 from app.ai.guardrails import detect_prompt_injection
-from app.ai.prompts import SUMMARY_SYSTEM_INSTRUCTION, build_game_metadata, build_summary_prompt
+from app.ai.prompts import (
+    SUMMARY_SYSTEM_INSTRUCTION,
+    build_game_metadata,
+    build_summary_prompt,
+)
 from app.ai.schemas import GameSummaryOutput, parse_strict_json
 from app.ai.telemetry import log_ai_call
 from app.core.config import Settings
@@ -75,6 +79,7 @@ class GameSummarizer:
                     prompt=prompt,
                     response_schema=GameSummaryOutput,
                     max_output_tokens=400,
+                    task_type=TASK_TYPE,
                 )
                 parsed = parse_strict_json(raw, GameSummaryOutput)
                 combined = f"{parsed.summary} {parsed.platform} {parsed.expiry or ''}"

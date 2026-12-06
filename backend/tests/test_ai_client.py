@@ -2,12 +2,12 @@
 
 import httpx
 import pytest
-from google.genai import errors as genai_errors
-
 from app.ai.client import GeminiClient
 from app.ai.errors import AIError
 from app.ai.schemas import GameSummaryOutput
 from app.core.config import Settings
+from google.genai import errors as genai_errors
+
 from tests.ai_fakes import FakeSDK, hang, raise_, respond
 
 
@@ -162,3 +162,85 @@ def test_sdk_client_clamps_http_timeout_to_minimum_10s(
     high_timeout = ai_settings.model_copy(update={"gemini_timeout_seconds": 15.0})
     GeminiClient(high_timeout)._get_sdk_client()
     assert captured[-1]["http_options"].timeout == 15_000  # type: ignore[attr-defined]
+
+
+async def test_rpm_limiter_allows_denies_and_recovers_after_window(
+    ai_settings: Settings,
+) -> None:
+    now = [100.0]
+    settings = ai_settings.model_copy(
+        update={"gemini_max_rpm": 2, "gemini_summary_reserved_rpm": 0}
+    )
+    sdk = FakeSDK(respond('{"ok": true}'))
+    client = GeminiClient(settings, sdk_client=sdk, clock=lambda: now[0])
+
+    assert await _call(client) == '{"ok": true}'
+    now[0] += 10.0
+    assert await _call(client) == '{"ok": true}'
+    with pytest.raises(AIError) as info:
+        await _call(client)
+    assert info.value.reason == "quota_exceeded"
+    assert info.value.detail == "client_rpm_limit:global"
+    assert len(sdk.calls) == 2
+
+    now[0] += 51.0  # first request at t=100.0 aged past 60s window (now=161.0)
+    assert await _call(client) == '{"ok": true}'
+    assert len(sdk.calls) == 3
+
+
+async def test_rpm_limiter_disabled_when_zero(ai_settings: Settings) -> None:
+    settings = ai_settings.model_copy(
+        update={"gemini_max_rpm": 0, "gemini_summary_reserved_rpm": 3}
+    )
+    sdk = FakeSDK(respond('{"ok": true}'))
+    client = GeminiClient(settings, sdk_client=sdk, clock=lambda: 50.0)
+    for _ in range(5):
+        assert await _call(client) == '{"ok": true}'
+    assert len(sdk.calls) == 5
+
+
+async def test_rpm_limiter_reserves_slots_for_summarize_so_chat_cannot_starve(
+    ai_settings: Settings,
+) -> None:
+    settings = ai_settings.model_copy(
+        update={"gemini_max_rpm": 5, "gemini_summary_reserved_rpm": 2}
+    )
+    sdk = FakeSDK(respond('{"ok": true}'))
+    client = GeminiClient(settings, sdk_client=sdk, clock=lambda: 200.0)
+
+    for _ in range(3):
+        await client.generate_json(
+            system_instruction="sys",
+            prompt="p",
+            response_schema=GameSummaryOutput,
+            task_type="chat",
+        )
+    with pytest.raises(AIError) as chat_err:
+        await client.generate_json(
+            system_instruction="sys",
+            prompt="p",
+            response_schema=GameSummaryOutput,
+            task_type="chat",
+        )
+    assert chat_err.value.reason == "quota_exceeded"
+    assert chat_err.value.detail == "client_rpm_limit:summary_reserved"
+    assert len(sdk.calls) == 3
+
+    for _ in range(2):
+        await client.generate_json(
+            system_instruction="sys",
+            prompt="p",
+            response_schema=GameSummaryOutput,
+            task_type="summarize",
+        )
+    assert len(sdk.calls) == 5
+
+    with pytest.raises(AIError) as sum_err:
+        await client.generate_json(
+            system_instruction="sys",
+            prompt="p",
+            response_schema=GameSummaryOutput,
+            task_type="summarize",
+        )
+    assert sum_err.value.reason == "quota_exceeded"
+    assert sum_err.value.detail == "client_rpm_limit:global"

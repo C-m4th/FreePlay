@@ -213,6 +213,7 @@ class GroundedQA:
                 prompt=build_qa_prompt(q, metadata_list),
                 response_schema=QAAnswerOutput,
                 max_output_tokens=512,
+                task_type=TASK_TYPE,
             )
             parsed = parse_strict_json(raw, QAAnswerOutput)
             output = self._validate_model_answer(parsed, metadata_list, games)

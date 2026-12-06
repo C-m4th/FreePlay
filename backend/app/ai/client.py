@@ -2,6 +2,10 @@
 
 import asyncio
 import re
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -24,12 +28,73 @@ _SECRET_PATTERN = re.compile(
 )
 
 
+class GeminiRpmLimiter:
+    """Per-process sliding-window Gemini RPM limiter (assumes a single Uvicorn worker).
+
+    Reserves a small share of the per-minute budget for background summarization
+    so bursty public Q&A traffic cannot starve scheduled giveaway enrichment.
+    """
+
+    def __init__(
+        self,
+        max_rpm: int,
+        reserved_summary_rpm: int = 0,
+        *,
+        window_seconds: float = 60.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._max_rpm = max(0, max_rpm)
+        self._reserved_summary_rpm = max(0, reserved_summary_rpm)
+        self._window_seconds = window_seconds
+        self._clock = clock
+        self._all_hits: deque[float] = deque()
+        self._chat_hits: deque[float] = deque()
+        self._lock = threading.Lock()
+
+    def allow(self, task_type: str = "chat") -> tuple[bool, str | None]:
+        """Return (allowed, reason) and record the request timestamp if allowed."""
+        if self._max_rpm <= 0:
+            return True, None
+        now = self._clock()
+        cutoff = now - self._window_seconds
+        with self._lock:
+            while self._all_hits and self._all_hits[0] <= cutoff:
+                self._all_hits.popleft()
+            while self._chat_hits and self._chat_hits[0] <= cutoff:
+                self._chat_hits.popleft()
+
+            if len(self._all_hits) >= self._max_rpm:
+                return False, "client_rpm_limit:global"
+
+            if task_type != "summarize":
+                reserved = min(self._reserved_summary_rpm, self._max_rpm)
+                chat_cap = max(0, self._max_rpm - reserved)
+                if len(self._chat_hits) >= chat_cap:
+                    return False, "client_rpm_limit:summary_reserved"
+                self._chat_hits.append(now)
+
+            self._all_hits.append(now)
+            return True, None
+
+
 class GeminiClient:
     """Calls Gemini for strict JSON output; raises AIError on every failure mode."""
 
-    def __init__(self, settings: Settings, sdk_client: Any | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        sdk_client: Any | None = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._settings = settings
         self._sdk_client = sdk_client
+        self._clock = clock
+        self._rpm_limiter = GeminiRpmLimiter(
+            settings.gemini_max_rpm,
+            settings.gemini_summary_reserved_rpm,
+            clock=clock,
+        )
 
     @property
     def is_configured(self) -> bool:
@@ -84,10 +149,15 @@ class GeminiClient:
         response_schema: type[BaseModel],
         temperature: float = 0.2,
         max_output_tokens: int = 512,
+        task_type: str = "chat",
     ) -> str:
         """Return the raw JSON text produced by Gemini or raise AIError."""
         if not self.is_configured:
             raise AIError(ai_errors.MISSING_API_KEY)
+
+        allowed, limit_reason = self._rpm_limiter.allow(task_type)
+        if not allowed:
+            raise AIError(ai_errors.QUOTA_EXCEEDED, limit_reason)
 
         try:
             sdk = self._get_sdk_client()
@@ -126,7 +196,7 @@ class GeminiClient:
             raise AIError(ai_errors.CLIENT_ERROR, self._sanitize_error_detail(exc)) from exc
         except httpx.HTTPError as exc:
             raise AIError(ai_errors.NETWORK_ERROR, type(exc).__name__) from exc
-        except Exception as exc:  # noqa: BLE001 - never let SDK surprises escape
+        except Exception as exc:
             raise AIError(ai_errors.UNEXPECTED_ERROR, type(exc).__name__) from exc
 
         if text is None or not str(text).strip():

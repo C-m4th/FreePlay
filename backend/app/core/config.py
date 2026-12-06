@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     gemini_api_key: str | None = None
     gemini_model: str | None = None
     gemini_timeout_seconds: float = Field(default=8.0, gt=0.5, le=60.0)
+    # Per-process Gemini RPM budget (assumes a single Uvicorn worker; 0 disables)
+    gemini_max_rpm: int = Field(default=12, ge=0, le=1000)
+    gemini_summary_reserved_rpm: int = Field(default=3, ge=0, le=1000)
 
     # Ingestion & scheduler settings
     enable_scheduler: bool = True
