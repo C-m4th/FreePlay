@@ -10,6 +10,8 @@ from sqlalchemy.orm import Session
 
 from app.ai.client import GeminiClient
 from app.api import chat, games, health
+from app.broadcast import AdminAlertService, BroadcastDispatcher
+from app.channels import ChannelManager, DiscordChannel, TelegramChannel
 from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal, create_session_factory, get_db, init_db
 from app.core.db import engine as default_engine
@@ -22,6 +24,8 @@ def create_app(
     custom_settings: Settings | None = None,
     db_engine: Engine | None = None,
     start_scheduler: bool | None = None,
+    start_channels: bool | None = None,
+    channel_manager: ChannelManager | None = None,
 ) -> FastAPI:
     """Build and configure the FreePlay FastAPI application instance."""
     active_settings = custom_settings or get_settings()
@@ -30,38 +34,86 @@ def create_app(
         create_session_factory(active_engine) if db_engine is not None else SessionLocal
     )
     logger = setup_logging(active_settings)
+    is_testing = active_settings.app_env.strip().lower() == "testing"
     should_start_scheduler = (
         start_scheduler
         if start_scheduler is not None
-        else (
-            active_settings.enable_scheduler
-            and active_settings.app_env.strip().lower() != "testing"
-        )
+        else (active_settings.enable_scheduler and not is_testing)
+    )
+    should_start_channels = (
+        start_channels if start_channels is not None else (not is_testing)
+    )
+
+    gemini_client = GeminiClient(active_settings)
+    chat_rate_limiter = SlidingWindowRateLimiter(active_settings.chat_rate_limit_per_minute)
+    active_channel_manager = channel_manager or ChannelManager(
+        [
+            TelegramChannel(
+                active_settings,
+                session_factory=session_factory,
+                gemini_client=gemini_client,
+                rate_limiter=chat_rate_limiter,
+            ),
+            DiscordChannel(
+                active_settings,
+                session_factory=session_factory,
+                gemini_client=gemini_client,
+                rate_limiter=chat_rate_limiter,
+            ),
+        ],
+        active_settings,
+    )
+    telegram_channel = active_channel_manager.get("telegram")
+    admin_alerts = AdminAlertService(
+        active_settings,
+        telegram_channel=telegram_channel if hasattr(telegram_channel, "send_admin_text") else None,  # type: ignore[arg-type]
+        session_factory=session_factory,
+    )
+    dispatcher = BroadcastDispatcher(
+        active_channel_manager,
+        session_factory,
+        active_settings,
+        admin_alerts=admin_alerts,
     )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncGenerator[None, None]:
-        """Initialize database tables, optionally run scheduler, and clean up on shutdown."""
+        """Initialize DB, start channels & scheduler, and shut down in exact safe order."""
         init_db(target_engine=active_engine)
+        if should_start_channels:
+            await active_channel_manager.start_all()
+
         scheduler = None
         if should_start_scheduler:
-            scheduler = create_scheduler(session_factory, active_settings)
+            scheduler = create_scheduler(
+                session_factory,
+                active_settings,
+                dispatcher=dispatcher,
+                gemini_client=gemini_client,
+                admin_alerts=admin_alerts,
+            )
             scheduler.start()
         application.state.scheduler = scheduler
 
         ai_mode = "configured" if active_settings.is_ai_configured else "fallback-only"
         logger.info(
-            "Started %s in %s mode (AI: %s, Scheduler: %s)",
+            "Started %s in %s mode (AI: %s, Scheduler: %s, Channels: %s)",
             active_settings.app_name,
             active_settings.app_env,
             ai_mode,
             "active" if scheduler is not None else "disabled",
+            [c.name for c in active_channel_manager.enabled_channels]
+            if should_start_channels
+            else "lifespan-disabled",
         )
         try:
             yield
         finally:
+            # Graceful shutdown order: scheduler -> Telegram -> Discord -> DB.
             if scheduler is not None:
                 scheduler.shutdown(wait=False)
+            if should_start_channels:
+                await active_channel_manager.stop_all(order=("telegram", "discord"))
             active_engine.dispose()
             logger.info("Shut down %s cleanly.", active_settings.app_name)
 
@@ -75,10 +127,11 @@ def create_app(
     if custom_settings is not None:
         application.dependency_overrides[get_settings] = lambda: active_settings
 
-    application.state.gemini_client = GeminiClient(active_settings)
-    application.state.chat_rate_limiter = SlidingWindowRateLimiter(
-        active_settings.chat_rate_limit_per_minute
-    )
+    application.state.gemini_client = gemini_client
+    application.state.chat_rate_limiter = chat_rate_limiter
+    application.state.channel_manager = active_channel_manager
+    application.state.admin_alerts = admin_alerts
+    application.state.dispatcher = dispatcher
 
     if db_engine is not None:
 

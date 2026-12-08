@@ -50,9 +50,22 @@ class ChannelManager:
                 reason = sanitize_error_message(exc, self._settings)
                 logger.error("Failed to start channel '%s': %s", channel.name, reason)
 
-    async def stop_all(self) -> None:
-        """Stop each enabled channel in reverse order with fault isolation."""
+    async def stop_all(self, *, order: Sequence[str] | None = None) -> None:
+        """Stop enabled channels in an explicit order (or reverse registration order)."""
+        ordered_channels: list[Channel] = []
+        seen_names: set[str] = set()
+        if order:
+            for name in order:
+                channel = self._by_name.get(name)
+                if channel is not None and channel.name not in seen_names:
+                    ordered_channels.append(channel)
+                    seen_names.add(channel.name)
         for channel in reversed(self._channels):
+            if channel.name not in seen_names:
+                ordered_channels.append(channel)
+                seen_names.add(channel.name)
+
+        for channel in ordered_channels:
             if not channel.enabled:
                 continue
             try:
