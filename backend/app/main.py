@@ -9,7 +9,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from app.ai.client import GeminiClient
-from app.api import chat, games, health
+from app.api import admin, chat, games, health
 from app.broadcast import AdminAlertService, BroadcastDispatcher
 from app.channels import ChannelManager, DiscordChannel, TelegramChannel
 from app.core.config import Settings, get_settings
@@ -155,6 +155,7 @@ def create_app(
     application.include_router(health.router)
     application.include_router(games.router)
     application.include_router(chat.router)
+    application.include_router(admin.router)
     return application
 
 
