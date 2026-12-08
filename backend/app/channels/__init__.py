@@ -10,6 +10,7 @@ from app.channels.base import (
     ChannelTransientError,
     SendResult,
 )
+from app.channels.discord_channel import ClaimNowView, DiscordChannel
 from app.channels.manager import ChannelManager
 from app.channels.telegram_channel import TelegramChannel
 
@@ -22,6 +23,8 @@ __all__ = [
     "ChannelRateLimitError",
     "ChannelStatus",
     "ChannelTransientError",
+    "ClaimNowView",
+    "DiscordChannel",
     "SendResult",
     "TelegramChannel",
 ]
