@@ -3,7 +3,7 @@
 > Updated by the agent at the end of every phase. Treat this file as the project's memory.
 
 ## Current status
-- Current phase: Phase 3 — Telegram + Discord + Dispatcher (Steps 1–2 complete; paused before Step 3 awaiting GamerPower attribution confirmation)
+- Current phase: Phase 3 — Telegram + Discord + Dispatcher (in progress: Step 3 complete; stopping after Step 5 with handoff)
 - Last completed gate: Phase 2 verified (`phase-2-done`, 227/227 offline tests passing, live `gemini-3.5-flash-lite` smoke test passed)
 - Last git tag: `phase-2-done`
 
@@ -54,24 +54,30 @@
   - `ab24709` `feat(ai): add 429 cooldown circuit-breaker for minute and daily quotas`
   - `1e7c384` `feat(ai): reuse stored non-fallback summaries and retry fallbacks after cooldown`
 ### Phase 3: Telegram + Discord + Dispatcher
-- **Status:** In progress (Steps 1–2 complete; **paused before Step 3** for user confirmation on GamerPower active-hyperlink attribution)
+- **Status:** In progress (Step 3 complete; continuing through Step 5 before mid-phase handoff)
 - **Completed:**
   - **Step 1 (`6697b57`, `feat(config)`):** Added `DISCORD_GUILD_ID` (optional dev guild sync), broadcast flood-guard/retry-cap/pacing settings (`BROADCAST_INTERVAL_MINUTES`, `BROADCAST_MAX_AGE_HOURS=48`, `BROADCAST_MAX_PER_SWEEP=5`, `BROADCAST_SEND_DELAY_SECONDS=3.0`, `BROADCAST_MAX_RETRIES=3`, `BROADCAST_MAX_TOTAL_ATTEMPTS=5`, `BROADCAST_RETRY_BASE_SECONDS=1.0`, `BROADCAST_RETRY_MAX_SECONDS=30.0`), and admin alert threshold/cooldown settings (`ADMIN_ALERT_FAILURE_THRESHOLD=3`, `ADMIN_ALERT_COOLDOWN_SECONDS=900`) to `Settings` and `backend/.env.example`; pinned `aiohttp==3.14.5` explicitly in `backend/requirements.txt` (already locked in `requirements.lock`); strengthened `SecretRedactingFilter`, `sanitize_error_message()`, and third-party logger filtering (`httpx`, `httpcore`, `telegram`, `discord`, `aiohttp`) for Telegram bot URLs/tokens, Discord Bot headers, and Discord webhook URLs.
-  - **Step 2 (`feat(channels)`):** Added `Channel` ABC (`send_alert`, `healthcheck`, `name`, `enabled`, `start`, `stop`), `ChannelHealth`, `SendResult`, and typed errors (`ChannelRateLimitError`, `ChannelTransientError`, `ChannelPermanentError`) in `backend/app/channels/base.py`; added `ChannelManager` (skips disabled channels, reports `"disabled"` health, isolates startup/shutdown/health failures) in `backend/app/channels/manager.py`; added privacy-preserving `SubscriberRepository` (strips non-ID/PII keys, immediate hard-delete on `unsubscribe`) and `BroadcastLogRepository` (preserves terminal `"sent"` state, pending query enforces active/unexpired check, 48h window, oldest-first ordering, per-sweep cap, and partial-failure retries) in `backend/app/core/repositories.py`.
+  - **Step 2 (`0c9b6cc`, `feat(channels)`):** Added `Channel` ABC (`send_alert`, `healthcheck`, `name`, `enabled`, `start`, `stop`), `ChannelHealth`, `SendResult`, and typed errors (`ChannelRateLimitError`, `ChannelTransientError`, `ChannelPermanentError`) in `backend/app/channels/base.py`; added `ChannelManager` (skips disabled channels, reports `"disabled"` health, isolates startup/shutdown/health failures) in `backend/app/channels/manager.py`; added privacy-preserving `SubscriberRepository` (strips non-ID/PII keys, immediate hard-delete on `unsubscribe`) and `BroadcastLogRepository` (preserves terminal `"sent"` state, pending query enforces active/unexpired check, 48h window, oldest-first ordering, per-sweep cap, and partial-failure retries) in `backend/app/core/repositories.py`.
+  - **Dev Tooling & Style (`740c8e1` `chore(dev)`, `09c14d1` `style(phase3)`):** Added `backend/requirements-dev.txt` (`ruff==0.17.6`, `pytest-cov==7.1.0`) without modifying runtime `requirements.txt` or `requirements.lock`, documented dev install + alert URL rule in `README.md`, and fixed all 8 `ruff` findings across Steps 1–2 files.
+  - **Step 3 (`feat(channels)`):** Added `backend/app/channels/formatting.py` implementing Telegram HTML and Discord Rich Embed formatters (`format_telegram_alert`, `format_telegram_latest`, `format_telegram_qa_reply`, `format_discord_embed`, `format_discord_latest`, `format_discord_qa_reply`) obeying `"claim_url plus one static attribution link owned by the formatter"`, strict platform limits (Telegram `1000/1024` caption, `4000/4096` text; Discord `200/256` title, `1024` field, `5800/6000` total embed, `1950/2000` message), `/latest` 5-game cap, HTML/Markdown/mention escaping, deterministic fallback when `ai_summary` is absent, and truncation preserving both static GamerPower attribution and required disclaimers.
 - **Tests / evidence:**
   - Step 1: `pip check` clean (`No broken requirements found.`), `py_compile` clean, full offline suite **230 passed** (`16.46s`).
   - Step 2: `py_compile` clean, full offline suite **237 passed** (`15.38s`).
-- **GamerPower Attribution Compliance Check (verified against `https://www.gamerpower.com/api-read`):**
-  > **Terms Of Use**
-  >
-  > *"We believe in empowering the gaming community. That's why the GamerPower API is free for both personal and commercial use. We simply ask for attribution with an active hyperlink back to GamerPower.com to spread the word about awesome gaming giveaways."*
-  - **Compliance finding:** Plain-text `"Source: GamerPower"` in Telegram/Discord alert cards does **not** by itself include an active hyperlink back to `GamerPower.com`. **Paused before Step 3 (`formatting.py`)** for user confirmation:
-    - **Option A (Recommended — Strict ToS compliance):** Keep AI/LLM output strictly restricted to `game.claim_url`, AND allow the deterministic formatter (never the LLM) to emit one hardcoded static active hyperlink (`https://www.gamerpower.com`) ONLY when `game.source == "gamerpower"` (Telegram HTML: `Source: <a href="https://www.gamerpower.com">GamerPower</a>` with link preview disabled; Discord Embed: `Source: [GamerPower](https://www.gamerpower.com)` in a field/description since embed footers do not render markdown links).
-    - **Option B (Strict single-URL alert rule):** Keep plain-text `"Source: GamerPower"` in alert cards (so `game.claim_url` is strictly the only outbound URL in alerts) and satisfy the active-hyperlink clause via the Phase 4 Web Portal footer.
+  - Dev tooling & style (`09c14d1`): `ruff check` **0 errors** across Steps 1–2 files; full offline suite **237 passed** (`14.01s`).
+  - Step 3: `ruff check` **0 errors** on `formatting.py` + `test_formatting.py`; full offline suite **243 passed** (`13.92s`).
+- **Source Attribution & Terms Compliance (all 3 permitted sources):**
+  - **Alert URL Rule:** `claim_url` plus one static attribution link owned by the deterministic formatter (`https://www.gamerpower.com` solely when `game.source == "gamerpower"`); AI/LLM output remains strictly limited to `claim_url`.
+  - **1. GamerPower API (`https://www.gamerpower.com/api-read`):**
+    > *"We believe in empowering the gaming community. That's why the GamerPower API is free for both personal and commercial use. We simply ask for attribution with an active hyperlink back to GamerPower.com to spread the word about awesome gaming giveaways."*
+    - **Status:** Compliant (**Option A** implemented in `formatting.py`: Telegram `Source: <a href="https://www.gamerpower.com">GamerPower</a>` with link preview disabled; Discord `[GamerPower](https://www.gamerpower.com)` in the `Source` embed field).
+  - **2. CheapShark API (`https://apidocs.cheapshark.com/`):**
+    > *"The API is completely free, the only condition being that you use CheapShark links when sending users to deals on any of the stores we track (see details in Deals section below). This is how we pay for hosting and development! To reiterate, you may not make use of our API if you use your own affiliate links for ANY of the stores we track. However, you are free to monetize using other methods (Display Ads, Subscriptions, Patreon, etc.) In addition, while not a requirement, it is always appreciated if you mention somewhere that your app or site is making use of the CheapShark API."*
+    - **Status:** Compliant (`CheapSharkSource` strictly sets `claim_url` to `https://www.cheapshark.com/redirect?dealID=...` with no custom affiliate links, and alerts display plain-text `Source: CheapShark`).
+  - **3. Configured RSS Feed (`https://www.gamerpower.com/rss/pc`):**
+    - **Status (Unclear / No Standalone RSS Clause):** GamerPower does not publish a separate RSS-specific attribution clause beyond its general site Terms of Use (personal, non-commercial limited license; no commercial resale/exploitation) and its API Terms of Use (active hyperlink back to `GamerPower.com`). Academic non-commercial showcase usage fits the personal/non-commercial scope; currently the formatter triggers the static GamerPower hyperlink strictly on `game.source == "gamerpower"` (and GamerPower items normally ingest/dedup via `GamerPowerSource`). Flagged in Open Questions whether `game.source == "rss"` entries from `gamerpower.com` should also emit the GamerPower hyperlink.
 - **Known issues / TODOs:**
-  - Confirm GamerPower active-hyperlink format (**Option A** vs **Option B**) before starting Step 3.
-  - `ruff` CLI is not installed in `backend/.venv` (only `requirements.txt` runtime/test packages are present).
-- **Next:** Step 3 (`formatting.py` — Telegram HTML & Discord Embed formatters), then Step 4 (`telegram_channel.py`), then Step 5 (`discord_channel.py`) + mid-phase handoff.
+  - Confirm if `game.source == "rss"` entries from `gamerpower.com` (`source_attribution` starting with `"GamerPower"`) should also receive the static GamerPower hyperlink.
+- **Next:** Step 4 (`telegram_channel.py`), then Step 5 (`discord_channel.py`) + mid-phase handoff.
 
 ### Phase 4: Web Portal + Admin Dashboard
 ### Phase 5: Testing, Evaluation, Docs
@@ -81,6 +87,7 @@
 | Date | Decision | Reason |
 |---|---|---|
 | 2026-12-08 | Bot lifecycle inside FastAPI `lifespan` (single Uvicorn worker), channel-only `send_alert` (no subscriber DM fan-out in Phase 3), `/latest` reads DB summaries (0 Gemini calls), flood guard (`48h` / `5` per sweep / `3s` delay), lifetime retry cap (`5` attempts -> `"abandoned"`), zero DB DDL changes | Keeps local demo single-command, shares in-process `GeminiRpmLimiter` & `429` cooldown, preserves privacy & rate limits, and reuses existing SQLAlchemy tables cleanly |
+| 2026-12-09 | Option A alert URL rule (`claim_url` + 1 static formatter-owned GamerPower link when `game.source == "gamerpower"`); dev-only `ruff==0.17.6` + `pytest-cov==7.1.0` in `backend/requirements-dev.txt` | Satisfies GamerPower active-hyperlink Terms of Use without loosening AI guardrails, and keeps runtime `requirements.txt` / `requirements.lock` clean |
 
 ## Open questions for the lecturer / myself
 -

@@ -1,0 +1,421 @@
+"""Safe Telegram HTML and Discord Rich Embed formatters for giveaway alerts and replies.
+
+Outbound alert URL rule:
+    Alert messages may contain ONLY the stored ``claim_url`` plus one static
+    attribution link owned by this deterministic formatter
+    (``https://www.gamerpower.com`` solely when ``game.source == "gamerpower"``).
+    AI/LLM output remains strictly limited to ``claim_url`` via ``app.ai.guardrails``.
+"""
+
+import html
+import re
+from collections.abc import Sequence
+from urllib.parse import urlsplit
+
+import discord
+from pydantic import BaseModel
+
+from app.ai.disclaimer import AI_DISCLAIMER, FALLBACK_DISCLAIMER, disclaimer_for
+from app.ai.fallback import build_fallback_summary, format_end_date, store_display_name
+from app.ai.guardrails import filter_urls, normalize_text
+from app.models.game import Game
+
+GAMERPOWER_ATTRIBUTION_URL = "https://www.gamerpower.com"
+LATEST_MAX_GAMES = 5
+
+# Official platform character limits with conservative safety headroom.
+TELEGRAM_CAPTION_MAX_VISIBLE = 1000  # Telegram Bot API limit: 1024
+TELEGRAM_MESSAGE_MAX_VISIBLE = 4000  # Telegram Bot API limit: 4096
+
+DISCORD_TITLE_LIMIT = 200  # Discord Embed API limit: 256
+DISCORD_DESCRIPTION_LIMIT = 4096  # Discord Embed API limit: 4096
+DISCORD_FIELD_VALUE_LIMIT = 1024  # Discord Embed API limit: 1024
+DISCORD_FOOTER_LIMIT = 2048  # Discord Embed API limit: 2048
+DISCORD_EMBED_MAX_TOTAL = 5800  # Discord Embed API limit: 6000
+DISCORD_MESSAGE_MAX_CHARS = 1950  # Discord message content limit: 2000
+
+_HTML_TAG_RE = re.compile(r"</?(?:b|i|code|a(?:\s+[^>]*)?)>")
+_SOURCE_LABELS: dict[str, str] = {
+    "gamerpower": "GamerPower",
+    "cheapshark": "CheapShark",
+    "rss": "RSS Feed",
+}
+
+
+class TelegramAlertPayload(BaseModel):
+    """Rendered Telegram alert content ready for send_photo or send_message."""
+
+    caption_html: str
+    text_html: str
+    claim_url: str
+    image_url: str | None = None
+    button_label: str = "Claim Now"
+
+
+def is_safe_https_url(url: str | None) -> bool:
+    """Return True when url is a clean https:// URL without whitespace or credentials."""
+    if not url or not isinstance(url, str):
+        return False
+    cleaned = url.strip()
+    if not cleaned or any(ch.isspace() for ch in cleaned):
+        return False
+    try:
+        parts = urlsplit(cleaned)
+    except ValueError:
+        return False
+    if parts.scheme.lower() != "https":
+        return False
+    return bool(parts.hostname and not parts.username and not parts.password)
+
+
+def telegram_visible_length(html_text: str) -> int:
+    """Measure character count after Telegram strips HTML tags and decodes entities."""
+    without_tags = _HTML_TAG_RE.sub("", html_text)
+    return len(html.unescape(without_tags))
+
+
+def sanitize_untrusted_field(
+    text: str | None,
+    *,
+    allowed_urls: set[str] | None = None,
+    max_chars: int = 2000,
+) -> str:
+    """Normalize text and strip any URLs outside ``allowed_urls``."""
+    normalized = normalize_text(text or "", max_chars)
+    if not normalized:
+        return ""
+    cleaned, _removed = filter_urls(normalized, allowed_exact=allowed_urls or set())
+    return cleaned.strip()
+
+
+def escape_telegram_html(text: str) -> str:
+    """Escape text for Telegram ParseMode.HTML (`&`, `<`, `>`, `\"`, `'`)."""
+    return html.escape(text, quote=True)
+
+
+def escape_discord_text(text: str) -> str:
+    """Escape Discord Markdown syntax, masked links, and @mentions."""
+    return discord.utils.escape_mentions(discord.utils.escape_markdown(text))
+
+
+def _truncate_plain(text: str, max_chars: int) -> str:
+    if max_chars <= 0:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= 3:
+        return text[:max_chars]
+    cut = text[: max_chars - 3].rstrip()
+    return f"{cut}..." if cut else text[: max_chars - 3] + "..."
+
+
+def _plain_source_label(source: str | None) -> str:
+    slug = (source or "").strip().lower()
+    if slug in _SOURCE_LABELS:
+        return _SOURCE_LABELS[slug]
+    return (source or "FreePlay").strip() or "FreePlay"
+
+
+def _resolve_card_fields(
+    game: Game,
+) -> tuple[str, str, list[str], str, str, str | None, str, bool, str]:
+    """Extract sanitized display fields using stored AI summary or deterministic fallback."""
+    if game.ai_summary and game.ai_summary.strip():
+        raw_summary = game.ai_summary
+        raw_tags = list(game.ai_genre_tags or game.genres or [])
+        is_fallback = bool(game.ai_is_fallback)
+        raw_platforms = [
+            p.strip() for p in (game.platforms or []) if isinstance(p, str) and p.strip()
+        ]
+        raw_platform = ", ".join(raw_platforms) or "PC"
+        raw_expiry = format_end_date(game.end_date)
+    else:
+        fallback = build_fallback_summary(game)
+        raw_summary = fallback.summary
+        raw_tags = list(fallback.genre_tags)
+        raw_platform = fallback.platform
+        raw_expiry = fallback.expiry
+        is_fallback = True
+
+    title = sanitize_untrusted_field(game.title or "Free PC Game", max_chars=255) or "Free PC Game"
+    summary = sanitize_untrusted_field(raw_summary, max_chars=2000)
+    tags = [
+        cleaned
+        for tag in raw_tags[:5]
+        if (cleaned := sanitize_untrusted_field(str(tag), max_chars=40))
+    ]
+    platform = sanitize_untrusted_field(raw_platform, max_chars=120) or "PC"
+    expiry = (
+        sanitize_untrusted_field(raw_expiry, max_chars=100)
+        if raw_expiry
+        else "Limited time (check store page)"
+    )
+    worth = sanitize_untrusted_field(game.worth, max_chars=40) if game.worth else None
+    store_name = store_display_name(game.store)
+    disclaimer = disclaimer_for(is_fallback)
+    return title, summary, tags, platform, expiry, worth, store_name, is_fallback, disclaimer
+
+
+def _telegram_source_line(game: Game) -> str:
+    if (game.source or "").strip().lower() == "gamerpower":
+        return f'Source: <a href="{GAMERPOWER_ATTRIBUTION_URL}">GamerPower</a>'
+    return f"Source: {escape_telegram_html(_plain_source_label(game.source))}"
+
+
+def _discord_source_value(game: Game) -> str:
+    if (game.source or "").strip().lower() == "gamerpower":
+        return f"[GamerPower]({GAMERPOWER_ATTRIBUTION_URL})"
+    return escape_discord_text(_plain_source_label(game.source))
+
+
+def format_telegram_alert(game: Game) -> TelegramAlertPayload:
+    """Format a giveaway into Telegram HTML caption and full-text payloads."""
+    if not is_safe_https_url(game.claim_url):
+        raise ValueError("Game claim_url must be a valid https:// URL.")
+    claim_url = game.claim_url.strip()
+
+    title, summary, tags, platform, expiry, worth, store_name, _is_fb, disclaimer = (
+        _resolve_card_fields(game)
+    )
+    safe_title = escape_telegram_html(_truncate_plain(title, 140))
+    meta_parts = [f"<b>Store:</b> {escape_telegram_html(store_name)}"]
+    if worth:
+        meta_parts.append(f"<b>Worth:</b> {escape_telegram_html(worth)}")
+    meta_parts.append(f"<b>Platform:</b> {escape_telegram_html(_truncate_plain(platform, 60))}")
+    meta_parts.append(f"<b>Ends:</b> {escape_telegram_html(_truncate_plain(expiry, 60))}")
+    if tags:
+        meta_parts.append(f"<b>Genres:</b> {escape_telegram_html(', '.join(tags[:5]))}")
+
+    header_html = f"<b>{safe_title}</b>\n" + "\n".join(meta_parts)
+    footer_html = f"{_telegram_source_line(game)}\n<i>{escape_telegram_html(disclaimer)}</i>"
+
+    def _assemble(max_visible: int) -> str:
+        fixed_visible = telegram_visible_length(f"{header_html}\n\n\n\n{footer_html}")
+        budget = max(0, max_visible - fixed_visible)
+        if budget == 0:
+            return f"{header_html}\n\n{footer_html}"
+        clipped_summary = _truncate_plain(summary, budget)
+        if not clipped_summary:
+            return f"{header_html}\n\n{footer_html}"
+        return f"{header_html}\n\n{escape_telegram_html(clipped_summary)}\n\n{footer_html}"
+
+    image_url = game.image_url.strip() if is_safe_https_url(game.image_url) else None
+    return TelegramAlertPayload(
+        caption_html=_assemble(TELEGRAM_CAPTION_MAX_VISIBLE),
+        text_html=_assemble(TELEGRAM_MESSAGE_MAX_VISIBLE),
+        claim_url=claim_url,
+        image_url=image_url,
+    )
+
+
+def format_telegram_latest(games: Sequence[Game]) -> str:
+    """Format up to 5 active giveaways for Telegram `/latest` within 4096 visible chars."""
+    selected = list(games)[:LATEST_MAX_GAMES]
+    if not selected:
+        return "No active free PC game giveaways are listed right now. Please check back later."
+
+    all_ai = all(bool(g.ai_summary and g.ai_summary.strip() and not g.ai_is_fallback) for g in selected)
+    disclaimer = disclaimer_for(not all_ai)
+    header = "<b>Latest Free PC Game Giveaways</b>"
+    footer = f"<i>{escape_telegram_html(disclaimer)}</i>"
+
+    def _build_entries(snippet_cap: int) -> str:
+        blocks: list[str] = []
+        for idx, game in enumerate(selected, start=1):
+            if not is_safe_https_url(game.claim_url):
+                continue
+            title, summary, _tags, _platform, expiry, worth, store_name, _fb, _disc = (
+                _resolve_card_fields(game)
+            )
+            short_title = escape_telegram_html(_truncate_plain(title, 90))
+            worth_note = f" ({escape_telegram_html(worth)})" if worth else ""
+            lines = [
+                f"<b>{idx}. {short_title}</b> — {escape_telegram_html(store_name)}{worth_note}",
+                f"Ends: {escape_telegram_html(_truncate_plain(expiry, 50))}",
+            ]
+            if snippet_cap > 0 and summary:
+                lines.append(escape_telegram_html(_truncate_plain(summary, snippet_cap)))
+            safe_claim = escape_telegram_html(game.claim_url.strip())
+            lines.append(f'<a href="{safe_claim}">Claim Now</a> | {_telegram_source_line(game)}')
+            blocks.append("\n".join(lines))
+        if not blocks:
+            return "No active free PC game giveaways are listed right now. Please check back later."
+        return f"{header}\n\n" + "\n\n".join(blocks) + f"\n\n{footer}"
+
+    for cap in (160, 80, 30, 0):
+        candidate = _build_entries(cap)
+        if telegram_visible_length(candidate) <= TELEGRAM_MESSAGE_MAX_VISIBLE:
+            return candidate
+    return _truncate_plain(_build_entries(0), TELEGRAM_MESSAGE_MAX_VISIBLE)
+
+
+def _strip_trailing_disclaimer(text: str, disclaimer: str) -> str:
+    body = (text or "").rstrip()
+    for suffix in (disclaimer, FALLBACK_DISCLAIMER, AI_DISCLAIMER):
+        if suffix and body.endswith(suffix):
+            body = body[: -len(suffix)].rstrip()
+            break
+    return body
+
+
+def format_telegram_qa_reply(
+    answer: str,
+    *,
+    disclaimer: str,
+    allowed_urls: set[str] | None = None,
+) -> str:
+    """Format a grounded Q&A reply for Telegram HTML without dropping the disclaimer."""
+    body = _strip_trailing_disclaimer(answer, disclaimer)
+    cleaned_body = sanitize_untrusted_field(
+        body,
+        allowed_urls=allowed_urls or set(),
+        max_chars=TELEGRAM_MESSAGE_MAX_VISIBLE,
+    )
+    footer = f"<i>{escape_telegram_html(disclaimer)}</i>"
+    overhead = telegram_visible_length(f"\n\n{footer}")
+    budget = max(0, TELEGRAM_MESSAGE_MAX_VISIBLE - overhead)
+    clipped_body = _truncate_plain(cleaned_body, budget)
+    return f"{escape_telegram_html(clipped_body)}\n\n{footer}" if clipped_body else footer
+
+
+def format_discord_embed(
+    game: Game,
+    *,
+    include_claim_field: bool = False,
+) -> discord.Embed:
+    """Build a Discord Rich Embed adhering to Discord's per-field and 6000-char limits."""
+    if not is_safe_https_url(game.claim_url):
+        raise ValueError("Game claim_url must be a valid https:// URL.")
+    claim_url = game.claim_url.strip()
+
+    title, summary, tags, platform, expiry, worth, store_name, _is_fb, disclaimer = (
+        _resolve_card_fields(game)
+    )
+    safe_title = _truncate_plain(escape_discord_text(title), DISCORD_TITLE_LIMIT)
+    embed = discord.Embed(
+        title=safe_title,
+        url=claim_url,
+        color=discord.Color.from_rgb(34, 197, 94),
+    )
+
+    embed.add_field(
+        name="Store",
+        value=_truncate_plain(escape_discord_text(store_name), DISCORD_FIELD_VALUE_LIMIT),
+        inline=True,
+    )
+    if worth:
+        embed.add_field(
+            name="Worth",
+            value=_truncate_plain(escape_discord_text(worth), DISCORD_FIELD_VALUE_LIMIT),
+            inline=True,
+        )
+    embed.add_field(
+        name="Platform",
+        value=_truncate_plain(escape_discord_text(platform), DISCORD_FIELD_VALUE_LIMIT),
+        inline=True,
+    )
+    embed.add_field(
+        name="Ends",
+        value=_truncate_plain(escape_discord_text(expiry), DISCORD_FIELD_VALUE_LIMIT),
+        inline=True,
+    )
+    if tags:
+        embed.add_field(
+            name="Genres",
+            value=_truncate_plain(
+                escape_discord_text(", ".join(tags[:5])),
+                DISCORD_FIELD_VALUE_LIMIT,
+            ),
+            inline=False,
+        )
+
+    # Discord embed footers do not render clickable links; put attribution in a field.
+    embed.add_field(
+        name="Source",
+        value=_truncate_plain(_discord_source_value(game), DISCORD_FIELD_VALUE_LIMIT),
+        inline=True,
+    )
+    if include_claim_field:
+        embed.add_field(
+            name="Claim",
+            value=f"[Claim Now]({claim_url})",
+            inline=False,
+        )
+
+    embed.set_footer(text=_truncate_plain(disclaimer, DISCORD_FOOTER_LIMIT))
+    if is_safe_https_url(game.image_url):
+        embed.set_image(url=game.image_url.strip())
+
+    remaining = max(0, DISCORD_EMBED_MAX_TOTAL - len(embed))
+    desc_budget = min(DISCORD_DESCRIPTION_LIMIT, remaining)
+    escaped_summary = escape_discord_text(summary)
+    if desc_budget > 0 and escaped_summary:
+        embed.description = _truncate_plain(escaped_summary, desc_budget)
+    return embed
+
+
+def format_discord_latest(games: Sequence[Game]) -> discord.Embed:
+    """Build one Discord Rich Embed listing up to 5 active giveaways (`/latest`)."""
+    selected = list(games)[:LATEST_MAX_GAMES]
+    if not selected:
+        return discord.Embed(
+            title="Latest Free PC Game Giveaways",
+            description="No active free PC game giveaways are listed right now. Check back later.",
+            color=discord.Color.from_rgb(100, 116, 139),
+        )
+
+    all_ai = all(bool(g.ai_summary and g.ai_summary.strip() and not g.ai_is_fallback) for g in selected)
+    disclaimer = disclaimer_for(not all_ai)
+    embed = discord.Embed(
+        title="Latest Free PC Game Giveaways",
+        color=discord.Color.from_rgb(34, 197, 94),
+    )
+    embed.set_footer(text=_truncate_plain(disclaimer, DISCORD_FOOTER_LIMIT))
+
+    for idx, game in enumerate(selected, start=1):
+        if not is_safe_https_url(game.claim_url):
+            continue
+        title, summary, _tags, _platform, expiry, worth, store_name, _fb, _disc = (
+            _resolve_card_fields(game)
+        )
+        field_name = _truncate_plain(
+            f"{idx}. {escape_discord_text(title)}",
+            DISCORD_TITLE_LIMIT,
+        )
+        worth_text = f" | Worth: {escape_discord_text(worth)}" if worth else ""
+        snippet = _truncate_plain(escape_discord_text(summary), 160)
+        claim_line = f"[Claim Now]({game.claim_url.strip()}) | Source: {_discord_source_value(game)}"
+        lines = [
+            f"**{escape_discord_text(store_name)}**{worth_text} — Ends: {escape_discord_text(expiry)}",
+            snippet,
+            claim_line,
+        ]
+        value = _truncate_plain("\n".join(line for line in lines if line), 900)
+        if len(embed) + len(field_name) + len(value) > DISCORD_EMBED_MAX_TOTAL:
+            value = _truncate_plain(
+                f"**{escape_discord_text(store_name)}**\n{claim_line}",
+                max(0, DISCORD_EMBED_MAX_TOTAL - len(embed) - len(field_name)),
+            )
+        if value:
+            embed.add_field(name=field_name, value=value, inline=False)
+
+    return embed
+
+
+def format_discord_qa_reply(
+    answer: str,
+    *,
+    disclaimer: str,
+    allowed_urls: set[str] | None = None,
+) -> str:
+    """Format a grounded Q&A reply for Discord <= 2000 chars while keeping disclaimer intact."""
+    body = _strip_trailing_disclaimer(answer, disclaimer)
+    cleaned_body = sanitize_untrusted_field(
+        body,
+        allowed_urls=allowed_urls or set(),
+        max_chars=DISCORD_MESSAGE_MAX_CHARS,
+    )
+    safe_body = discord.utils.escape_mentions(cleaned_body)
+    budget = max(0, DISCORD_MESSAGE_MAX_CHARS - len(disclaimer) - 2)
+    clipped_body = _truncate_plain(safe_body, budget)
+    return f"{clipped_body}\n\n{disclaimer}" if clipped_body else disclaimer
