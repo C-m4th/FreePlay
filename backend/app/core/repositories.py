@@ -572,6 +572,51 @@ class BroadcastLogRepository:
         return list(session.scalars(stmt).all())
 
     @staticmethod
+    def reset_abandoned(
+        session: Session,
+        *,
+        channel_names: Sequence[str],
+        game_ids: Sequence[int] | None = None,
+        now: datetime | None = None,
+    ) -> list[tuple[int, str]]:
+        """Re-queue abandoned rows for active, unexpired games without touching 'sent' rows."""
+        unique_channels = list(
+            dict.fromkeys(name.strip() for name in channel_names if name and name.strip())
+        )
+        if not unique_channels:
+            return []
+        if game_ids is not None and not list(game_ids):
+            return []
+
+        cutoff = _as_utc(now) if now is not None else utc_now()
+        conditions = [
+            BroadcastLog.status == "abandoned",
+            BroadcastLog.channel_name.in_(unique_channels),
+            Game.status == "active",
+            or_(Game.end_date.is_(None), Game.end_date > cutoff),
+        ]
+        if game_ids is not None:
+            conditions.append(BroadcastLog.game_id.in_(list(game_ids)))
+
+        stmt = (
+            select(BroadcastLog)
+            .join(Game, BroadcastLog.game_id == Game.id)
+            .where(*conditions)
+            .order_by(BroadcastLog.game_id.asc(), BroadcastLog.channel_name.asc())
+        )
+        rows = list(session.scalars(stmt).all())
+        reset_pairs: list[tuple[int, str]] = []
+        for row in rows:
+            row.status = "failed"
+            row.attempts = 0
+            row.error_message = None
+            row.sent_at = cutoff
+            reset_pairs.append((row.game_id, row.channel_name))
+        if rows:
+            session.flush()
+        return reset_pairs
+
+    @staticmethod
     def list_recent(
         session: Session,
         *,

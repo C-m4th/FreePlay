@@ -111,6 +111,12 @@ backend\.venv\Scripts\python.exe scripts\eval_ai.py --live --throttle-seconds 4.
 
 ---
 
+## Phase 3 — Messaging Channels & Broadcast Dispatcher
+
+- **Sequential Per-Game Fan-Out (Latency Trade-Off):** `BroadcastDispatcher` delivers each game sequentially across enabled channels inside isolated `try/except` blocks rather than firing concurrent DB writes across channels. This prevents SQLite `database is locked` contention and enforces predictable `BROADCAST_SEND_DELAY_SECONDS` (`3.0s`) flood-guard pacing, at the cost of higher worst-case sweep latency if one channel stalls or backs off up to `BROADCAST_RETRY_MAX_SECONDS` (`30s`) before the next channel runs.
+
+---
+
 ## Clean-Machine Setup (Windows PowerShell)
 
 ### 1. Create and Activate the Python 3.13 Virtual Environment

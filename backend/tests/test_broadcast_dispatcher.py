@@ -1,0 +1,594 @@
+"""Offline unit tests for BroadcastDispatcher, broadcast_now(), backoff, flood guards, and idempotency."""
+
+import asyncio
+from collections import deque
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import Engine, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.broadcast import BroadcastDispatcher, broadcast_now
+from app.channels import (
+    Channel,
+    ChannelHealth,
+    ChannelManager,
+    ChannelPermanentError,
+    ChannelRateLimitError,
+    ChannelTransientError,
+    SendResult,
+)
+from app.core.config import Settings
+from app.core.db import create_session_factory
+from app.core.logging import REDACTED_PLACEHOLDER
+from app.core.repositories import BroadcastLogRepository
+from app.models import AuditLog, BroadcastLog, Game, compute_url_hash
+
+
+class _ScriptedChannel(Channel):
+    def __init__(
+        self,
+        channel_name: str,
+        *,
+        is_enabled: bool = True,
+        behaviors: list[Any] | None = None,
+        delay_seconds: float = 0.0,
+    ) -> None:
+        self._name = channel_name
+        self._enabled = is_enabled
+        self._behaviors: deque[Any] = deque(behaviors or [])
+        self._delay_seconds = delay_seconds
+        self.sent_game_ids: list[int] = []
+        self.calls = 0
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    async def send_alert(self, game: Game) -> SendResult:
+        self.calls += 1
+        if self._delay_seconds > 0:
+            await asyncio.sleep(self._delay_seconds)
+        if self._behaviors:
+            action = self._behaviors.popleft()
+            if isinstance(action, Exception):
+                raise action
+        self.sent_game_ids.append(game.id)
+        return SendResult(
+            channel_name=self._name,
+            external_message_id=f"{self._name}-{game.id}-{self.calls}",
+            mode="bot",
+        )
+
+    async def healthcheck(self) -> ChannelHealth:
+        return ChannelHealth(
+            name=self._name,
+            enabled=self._enabled,
+            status="ok" if self._enabled else "disabled",
+            connected=self._enabled,
+            mode="bot" if self._enabled else "disabled",
+        )
+
+
+def _insert_game(
+    session_factory: sessionmaker[Session],
+    *,
+    title: str,
+    first_seen: datetime,
+    end_date: datetime | None = None,
+    status: str = "active",
+    store: str = "epic",
+) -> int:
+    url = f"https://www.gamerpower.com/open/{title.lower().replace(' ', '-')}"
+    with session_factory() as session:
+        game = Game(
+            title=title,
+            normalized_title=title.lower(),
+            store=store,
+            source="gamerpower",
+            source_id=title.lower().replace(" ", "-"),
+            source_attribution="GamerPower (https://www.gamerpower.com)",
+            claim_url=url,
+            claim_url_hash=compute_url_hash(url),
+            description_raw="Sample giveaway description.",
+            first_seen=first_seen,
+            updated_at=first_seen,
+            end_date=end_date,
+            status=status,
+        )
+        session.add(game)
+        session.commit()
+        return game.id
+
+
+async def test_channel_fault_isolation_and_restart_idempotency(
+    test_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """One failing channel never blocks another, and restarts never duplicate 'sent' rows."""
+    now = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+    settings = test_settings.model_copy(
+        update={
+            "broadcast_max_retries": 2,
+            "broadcast_max_total_attempts": 5,
+            "broadcast_send_delay_seconds": 0.0,
+        }
+    )
+    session_factory = create_session_factory(db_engine)
+    game_id = _insert_game(
+        session_factory,
+        title="Isolated Space Game",
+        first_seen=now - timedelta(hours=1),
+        end_date=now + timedelta(days=2),
+    )
+
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    tg_fail = _ScriptedChannel(
+        "telegram",
+        behaviors=[
+            ChannelTransientError("telegram", "Network blip 1"),
+            ChannelTransientError("telegram", "Network blip 2"),
+        ],
+    )
+    dc_ok = _ScriptedChannel("discord")
+    disabled_extra = _ScriptedChannel("whatsapp", is_enabled=False)
+
+    manager1 = ChannelManager([tg_fail, dc_ok, disabled_extra], settings)
+    dispatcher1 = BroadcastDispatcher(
+        manager1,
+        session_factory,
+        settings,
+        sleep=fake_sleep,
+        rng=lambda: 0.5,
+        clock=lambda: now,
+    )
+    report1 = await dispatcher1.dispatch_pending()
+    assert report1.enabled_channels == ["telegram", "discord"]
+    assert report1.sent_count == 1
+    assert report1.failed_count == 1
+    assert dc_ok.sent_game_ids == [game_id]
+    assert tg_fail.sent_game_ids == []
+    assert disabled_extra.calls == 0
+
+    with session_factory() as session:
+        tg_row = BroadcastLogRepository.get_for_game_channel(
+            session, game_id=game_id, channel_name="telegram"
+        )
+        dc_row = BroadcastLogRepository.get_for_game_channel(
+            session, game_id=game_id, channel_name="discord"
+        )
+        assert tg_row is not None and tg_row.status == "failed" and tg_row.attempts == 2
+        assert dc_row is not None and dc_row.status == "sent" and dc_row.attempts == 1
+        audits = list(session.scalars(select(AuditLog)).all())
+        assert len(audits) == 3  # 2 telegram failed attempts + 1 discord sent
+
+    # Simulate process restart with fresh channel instances + fresh BroadcastDispatcher.
+    tg_recover = _ScriptedChannel("telegram")
+    dc_restart = _ScriptedChannel("discord")
+    manager2 = ChannelManager([tg_recover, dc_restart], settings)
+    dispatcher2 = BroadcastDispatcher(
+        manager2,
+        session_factory,
+        settings,
+        sleep=fake_sleep,
+        rng=lambda: 0.5,
+        clock=lambda: now + timedelta(minutes=5),
+    )
+    report2 = await dispatcher2.dispatch_pending()
+    assert report2.sent_count == 1
+    assert report2.skipped_count == 1
+    assert tg_recover.sent_game_ids == [game_id]
+    assert dc_restart.calls == 0  # 'sent' is never re-sent across restarts
+
+    # Third run does nothing at all.
+    report3 = await dispatcher2.dispatch_pending()
+    assert report3.games_considered == 0
+    assert dc_restart.calls == 0
+
+
+async def test_retry_after_honored_and_capped_deferral_does_not_count_attempts(
+    test_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """Short Retry-After sleeps and retries; >cap deferral skips sleep and adds 0 attempts."""
+    now = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+    settings = test_settings.model_copy(
+        update={
+            "broadcast_max_retries": 3,
+            "broadcast_max_total_attempts": 5,
+            "broadcast_retry_max_seconds": 15.0,
+            "broadcast_send_delay_seconds": 0.0,
+        }
+    )
+    session_factory = create_session_factory(db_engine)
+    g_short = _insert_game(
+        session_factory,
+        title="Short Retry Game",
+        first_seen=now - timedelta(hours=2),
+    )
+    g_defer = _insert_game(
+        session_factory,
+        title="Deferred Game",
+        first_seen=now - timedelta(hours=1),
+    )
+
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    # 1. Short retry_after (<=15s) sleeps exact retry_after and succeeds on 2nd attempt.
+    tg_short = _ScriptedChannel(
+        "telegram",
+        behaviors=[ChannelRateLimitError("telegram", "Flood wait", retry_after=9.0)],
+    )
+    dispatcher = BroadcastDispatcher(
+        ChannelManager([tg_short], settings),
+        session_factory,
+        settings,
+        sleep=fake_sleep,
+        clock=lambda: now,
+    )
+    res_short = await broadcast_now(dispatcher, game_ids=[g_short])
+    assert res_short.sent_count == 1
+    assert sleeps == [9.0]
+
+    # 2. Long retry_after (>15s) defers immediately with 0 sleep and 0 counted attempts.
+    sleeps.clear()
+    tg_defer = _ScriptedChannel(
+        "telegram",
+        behaviors=[
+            ChannelRateLimitError("telegram", "Wait 120s", retry_after=120.0),
+            ChannelRateLimitError("telegram", "Wait 180s", retry_after=180.0),
+        ],
+    )
+    defer_dispatcher = BroadcastDispatcher(
+        ChannelManager([tg_defer], settings),
+        session_factory,
+        settings,
+        sleep=fake_sleep,
+        clock=lambda: now,
+    )
+    r1 = await broadcast_now(defer_dispatcher, game_ids=[g_defer])
+    r2 = await broadcast_now(defer_dispatcher, game_ids=[g_defer])
+    assert r1.deferred_count == 1
+    assert r2.deferred_count == 1
+    assert sleeps == []
+
+    with session_factory() as session:
+        row = BroadcastLogRepository.get_for_game_channel(
+            session, game_id=g_defer, channel_name="telegram"
+        )
+        assert row is not None
+        assert row.status == "failed"
+        assert row.attempts == 0
+        defer_audits = list(
+            session.scalars(
+                select(AuditLog).where(AuditLog.event_type == "broadcast.deferred")
+            ).all()
+        )
+        assert len(defer_audits) == 2
+        assert all(a.details and a.details["counted_attempt"] is False for a in defer_audits)
+
+    # Even with 4 prior real attempts, a deferral must NOT push attempts to 5 or abandon!
+    with session_factory() as session:
+        BroadcastLogRepository.record_outcome(
+            session,
+            game_id=g_defer,
+            channel_name="telegram",
+            status="failed",
+            attempts_delta=4,
+            error_message="4 real attempts",
+            now=now,
+        )
+        session.commit()
+
+    tg_defer._behaviors.append(ChannelRateLimitError("telegram", "Wait 90s", retry_after=90.0))
+    r3 = await broadcast_now(defer_dispatcher, game_ids=[g_defer])
+    assert r3.deferred_count == 1
+    assert r3.abandoned_count == 0
+    with session_factory() as session:
+        row = BroadcastLogRepository.get_for_game_channel(
+            session, game_id=g_defer, channel_name="telegram"
+        )
+        assert row is not None
+        assert row.status == "failed"
+        assert row.attempts == 4
+
+
+async def test_backoff_jitter_permanent_abandonment_and_retry_abandoned(
+    test_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """Verify bounded exponential backoff, permanent 1/sweep abandonment, and retry_abandoned."""
+    now = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+    settings = test_settings.model_copy(
+        update={
+            "broadcast_max_retries": 3,
+            "broadcast_max_total_attempts": 5,
+            "broadcast_retry_base_seconds": 2.0,
+            "broadcast_retry_max_seconds": 10.0,
+            "broadcast_send_delay_seconds": 0.0,
+        }
+    )
+    session_factory = create_session_factory(db_engine)
+    game_id = _insert_game(
+        session_factory,
+        title="Backoff And Abandon Game",
+        first_seen=now - timedelta(hours=1),
+    )
+
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    # 3 transient errors -> backoff delays with rng=1.0 -> jitter=1.0 -> [2.0, 4.0]
+    tg_trans = _ScriptedChannel(
+        "telegram",
+        behaviors=[
+            ChannelTransientError("telegram", "err 1"),
+            ChannelTransientError("telegram", "err 2"),
+            ChannelTransientError("telegram", "err 3"),
+        ],
+    )
+    dc_perm = _ScriptedChannel(
+        "discord",
+        behaviors=[ChannelPermanentError("discord", "Missing Permissions")] * 6,
+    )
+    dispatcher = BroadcastDispatcher(
+        ChannelManager([tg_trans, dc_perm], settings),
+        session_factory,
+        settings,
+        sleep=fake_sleep,
+        rng=lambda: 1.0,
+        clock=lambda: now,
+    )
+
+    # Sweep 1: telegram gets 3 attempts (sleeps 2.0, 4.0); discord permanent stops after 1 attempt!
+    rep1 = await dispatcher.dispatch_pending()
+    assert rep1.failed_count == 2
+    assert sleeps == [2.0, 4.0]
+    assert tg_trans.calls == 3
+    assert dc_perm.calls == 1
+
+    # Sweep 2: telegram succeeds on 4th lifetime attempt; discord gets 2nd permanent failure.
+    rep2 = await dispatcher.dispatch_pending()
+    assert any(o.channel_name == "telegram" and o.status == "sent" for o in rep2.outcomes)
+    assert dc_perm.calls == 2
+
+    # Sweeps 3, 4, 5: telegram skipped as sent; discord reaches 5 total attempts -> abandoned.
+    for _ in range(3):
+        rep_next = await dispatcher.dispatch_pending()
+    assert dc_perm.calls == 5
+    assert rep_next.abandoned_count == 1
+
+    with session_factory() as session:
+        dc_row = BroadcastLogRepository.get_for_game_channel(
+            session, game_id=game_id, channel_name="discord"
+        )
+        tg_row = BroadcastLogRepository.get_for_game_channel(
+            session, game_id=game_id, channel_name="telegram"
+        )
+        assert dc_row is not None and dc_row.status == "abandoned" and dc_row.attempts == 5
+        assert tg_row is not None and tg_row.status == "sent" and tg_row.attempts == 4
+
+    # Normal broadcast_now (retry_abandoned=False) leaves abandoned row alone.
+    dc_recovered = _ScriptedChannel("discord")
+    tg_spy = _ScriptedChannel("telegram")
+    dispatcher_rec = BroadcastDispatcher(
+        ChannelManager([tg_spy, dc_recovered], settings),
+        session_factory,
+        settings,
+        sleep=fake_sleep,
+        clock=lambda: now + timedelta(minutes=10),
+    )
+    no_retry_rep = await broadcast_now(dispatcher_rec, game_ids=[game_id], actor="admin_ui")
+    assert no_retry_rep.games_considered == 0
+    assert dc_recovered.calls == 0
+    assert tg_spy.calls == 0
+
+    # With retry_abandoned=True: discord resets & sends, audit row created, telegram 'sent' NEVER re-sent!
+    retry_rep = await broadcast_now(
+        dispatcher_rec,
+        game_ids=[game_id],
+        retry_abandoned=True,
+        actor="admin:alice",
+    )
+    assert retry_rep.retried_abandoned_count == 1
+    assert retry_rep.sent_count == 1
+    assert retry_rep.skipped_count == 1
+    assert dc_recovered.sent_game_ids == [game_id]
+    assert tg_spy.calls == 0
+
+    with session_factory() as session:
+        dc_row_after = BroadcastLogRepository.get_for_game_channel(
+            session, game_id=game_id, channel_name="discord"
+        )
+        assert dc_row_after is not None
+        assert dc_row_after.status == "sent"
+        assert dc_row_after.attempts == 1
+        retry_audit = session.scalars(
+            select(AuditLog).where(AuditLog.event_type == "broadcast.retry_abandoned")
+        ).one()
+        assert retry_audit.actor == "admin:alice"
+        assert retry_audit.details is not None
+        assert retry_audit.details["reset_count"] == 1
+
+
+async def test_expired_skipped_flood_guard_cap_pacing_and_lock(
+    test_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """Expired/inactive games are skipped, scheduled cap/age/pacing apply, and lock serializes."""
+    now = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+    settings = test_settings.model_copy(
+        update={
+            "broadcast_max_age_hours": 48,
+            "broadcast_max_per_sweep": 2,
+            "broadcast_send_delay_seconds": 3.0,
+        }
+    )
+    session_factory = create_session_factory(db_engine)
+
+    old_id = _insert_game(
+        session_factory,
+        title="Old Backlog Game",
+        first_seen=now - timedelta(hours=72),
+    )
+    expired_date_id = _insert_game(
+        session_factory,
+        title="Expired End Date",
+        first_seen=now - timedelta(hours=2),
+        end_date=now - timedelta(minutes=1),
+    )
+    inactive_id = _insert_game(
+        session_factory,
+        title="Inactive Status",
+        first_seen=now - timedelta(hours=2),
+        status="expired",
+    )
+    g1 = _insert_game(
+        session_factory,
+        title="Fresh First",
+        first_seen=now - timedelta(hours=5),
+    )
+    g2 = _insert_game(
+        session_factory,
+        title="Fresh Second",
+        first_seen=now - timedelta(hours=4),
+    )
+    g3 = _insert_game(
+        session_factory,
+        title="Fresh Third",
+        first_seen=now - timedelta(hours=3),
+    )
+
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    tg = _ScriptedChannel("telegram")
+    dispatcher = BroadcastDispatcher(
+        ChannelManager([tg], settings),
+        session_factory,
+        settings,
+        sleep=fake_sleep,
+        clock=lambda: now,
+    )
+
+    # Scheduled sweep: skips old/expired/inactive, caps to 2 oldest-first, sleeps 3s once between g1 & g2.
+    rep = await dispatcher.dispatch_pending()
+    assert rep.sent_count == 2
+    assert tg.sent_game_ids == [g1, g2]
+    assert sleeps == [3.0]
+
+    # Explicit broadcast_now targeting expired/inactive games still refuses to send them.
+    exp_rep = await broadcast_now(
+        dispatcher,
+        game_ids=[expired_date_id, inactive_id],
+        pacing_seconds=0.0,
+    )
+    assert exp_rep.sent_count == 0
+    assert tg.sent_game_ids == [g1, g2]
+
+    # broadcast_now can override max_age_hours=None and limit=None to flush old + g3.
+    sleeps.clear()
+    override_rep = await broadcast_now(
+        dispatcher,
+        max_age_hours=None,
+        limit=None,
+        pacing_seconds=1.5,
+    )
+    assert override_rep.sent_count == 2
+    assert tg.sent_game_ids == [g1, g2, old_id, g3]
+    assert sleeps == [1.5]
+
+    # Concurrency guard: overlapping broadcast_now calls serialize via asyncio.Lock with 0 duplicates.
+    g4 = _insert_game(
+        session_factory,
+        title="Concurrent Lock Game",
+        first_seen=now - timedelta(minutes=10),
+    )
+    tg_slow = _ScriptedChannel("telegram", delay_seconds=0.02)
+    concurrent_dispatcher = BroadcastDispatcher(
+        ChannelManager([tg_slow], settings),
+        session_factory,
+        settings,
+        sleep=fake_sleep,
+        clock=lambda: now,
+    )
+    res_a, res_b = await asyncio.gather(
+        broadcast_now(concurrent_dispatcher, game_ids=[g4], pacing_seconds=0.0),
+        broadcast_now(concurrent_dispatcher, game_ids=[g4], pacing_seconds=0.0),
+    )
+    assert res_a.sent_count + res_b.sent_count == 1
+    assert tg_slow.calls == 1
+
+
+async def test_dispatcher_redacts_secrets_in_broadcast_and_audit_logs(
+    test_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """Tokens and webhook URLs are scrubbed before persisting BroadcastLog and AuditLog."""
+    tg_token = "123456789:AAFakeBroadcastSecretToken999"
+    wh_url = "https://discord.com/api/webhooks/111222/SecretWebhookPartXYZ"
+    settings = test_settings.model_copy(
+        update={
+            "telegram_bot_token": tg_token,
+            "discord_webhook_url": wh_url,
+            "broadcast_max_retries": 1,
+            "broadcast_send_delay_seconds": 0.0,
+        }
+    )
+    session_factory = create_session_factory(db_engine)
+    now = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+    game_id = _insert_game(
+        session_factory,
+        title="Secret Leak Test",
+        first_seen=now - timedelta(minutes=30),
+    )
+
+    tg = _ScriptedChannel(
+        "telegram",
+        behaviors=[RuntimeError(f"POST https://api.telegram.org/bot{tg_token}/sendMessage failed")],
+    )
+    dc = _ScriptedChannel(
+        "discord",
+        behaviors=[RuntimeError(f"Webhook failure at {wh_url}")],
+    )
+    dispatcher = BroadcastDispatcher(
+        ChannelManager([tg, dc], settings),
+        session_factory,
+        settings,
+        clock=lambda: now,
+    )
+    rep = await dispatcher.dispatch_pending()
+    assert rep.failed_count == 2
+
+    with session_factory() as session:
+        logs = list(session.scalars(select(BroadcastLog)).all())
+        assert len(logs) == 2
+        for row in logs:
+            assert row.error_message is not None
+            assert tg_token not in row.error_message
+            assert "SecretWebhookPartXYZ" not in row.error_message
+            assert REDACTED_PLACEHOLDER in row.error_message
+
+        audits = list(session.scalars(select(AuditLog)).all())
+        assert len(audits) == 2
+        for audit in audits:
+            assert tg_token not in str(audit.details)
+            assert "SecretWebhookPartXYZ" not in str(audit.details)
+            assert REDACTED_PLACEHOLDER in str(audit.details)
+            assert audit.details is not None
+            assert audit.details["game_id"] == game_id
