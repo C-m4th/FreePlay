@@ -13,7 +13,7 @@ FreePlay aggregates limited-time free PC game giveaways exclusively from **offic
 
 - **Official Data Sources Only:** GamerPower public API, CheapShark API, and configurable official RSS feeds (`feedparser`).
 - **Zero Scraping & Zero Unofficial Wrappers:** No HTML scraping (`BeautifulSoup`, `Selenium`, `Playwright`, `Scrapy`) and no unofficial WhatsApp emulators (`baileys`, `whatsapp-web.js`).
-- **Mandatory Attribution:** Visible active hyperlink attribution to [GamerPower](https://www.gamerpower.com) wherever GamerPower data is displayed, and CheapShark outbound links routed via `https://www.cheapshark.com/redirect?dealID=...`.
+- **Mandatory Attribution & Alert URL Rule:** Visible active hyperlink attribution to [GamerPower](https://www.gamerpower.com) wherever GamerPower data is displayed, and CheapShark outbound links routed via `https://www.cheapshark.com/redirect?dealID=...`. Outbound alert URLs are restricted to the stored `claim_url` plus one static attribution link owned by the deterministic formatter (`https://www.gamerpower.com` only when `game.source == "gamerpower"`); AI output remains strictly limited to `claim_url`.
 - **No Auto-Claiming:** Never claims or purchases games on behalf of users; never links to pirated, cracked, or grey-market keys.
 
 ---
@@ -127,6 +127,13 @@ For fully deterministic transitive dependency versions on any clean machine, you
 
 ```powershell
 pip install -r requirements.txt -c requirements.lock
+```
+
+For local development, linting, and coverage checks, install the dev-only tools separately (never merged into runtime `requirements.txt` or `requirements.lock`):
+
+```powershell
+pip install -r requirements-dev.txt
+.\.venv\Scripts\ruff.exe check app tests
 ```
 
 > If `py -3.13` is not registered with the launcher, replace `py -3.13` with your Python 3.13 executable path (for example, `C:\Users\<USER>\AppData\Local\Python\pythoncore-3.13-64\python.exe -m venv .venv`).

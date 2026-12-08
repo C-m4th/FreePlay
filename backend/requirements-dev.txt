@@ -1,0 +1,8 @@
+# ==============================================================================
+# FreePlay Backend Dev-Only Dependencies (Python 3.13.17 verified)
+# Install ONLY for local development, linting, and coverage checks.
+# Do NOT merge into requirements.txt or requirements.lock.
+# ==============================================================================
+
+ruff==0.17.6
+pytest-cov==7.1.0
