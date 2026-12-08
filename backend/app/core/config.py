@@ -70,6 +70,20 @@ class Settings(BaseSettings):
     discord_bot_token: str | None = None
     discord_channel_id: str | None = None
     discord_webhook_url: str | None = None
+    # Optional dev-only guild ID for instant slash-command sync
+    discord_guild_id: str | None = None
+
+    # Broadcast dispatcher, flood guard & admin alerts
+    broadcast_interval_minutes: int = Field(default=5, ge=1, le=1440)
+    broadcast_max_age_hours: int = Field(default=48, ge=1, le=720)
+    broadcast_max_per_sweep: int = Field(default=5, ge=1, le=100)
+    broadcast_send_delay_seconds: float = Field(default=3.0, ge=0.0, le=60.0)
+    broadcast_max_retries: int = Field(default=3, ge=1, le=10)
+    broadcast_max_total_attempts: int = Field(default=5, ge=1, le=50)
+    broadcast_retry_base_seconds: float = Field(default=1.0, gt=0.0, le=30.0)
+    broadcast_retry_max_seconds: float = Field(default=30.0, gt=0.0, le=300.0)
+    admin_alert_failure_threshold: int = Field(default=3, ge=1, le=50)
+    admin_alert_cooldown_seconds: float = Field(default=900.0, ge=0.0, le=86400.0)
 
     # Extended channels (deferred until Core MVP is stable)
     enable_meta: bool = False
@@ -86,6 +100,23 @@ class Settings(BaseSettings):
         return [feed.strip() for feed in self.rss_feeds.split(",") if feed.strip()]
 
     @property
+    def discord_guild_id_int(self) -> int | None:
+        """Return parsed Discord guild ID when configured, else None."""
+        raw = (self.discord_guild_id or "").strip()
+        if not raw:
+            return None
+        return int(raw)
+
+    @property
+    def discord_channel_id_int(self) -> int | None:
+        """Return parsed numeric Discord channel ID when valid, else None."""
+        raw = (self.discord_channel_id or "").strip()
+        if not raw or not raw.isdigit():
+            return None
+        value = int(raw)
+        return value if value > 0 else None
+
+    @property
     def is_ai_configured(self) -> bool:
         """Return True only when both Gemini API key and model name are set."""
         return bool(
@@ -100,6 +131,15 @@ class Settings(BaseSettings):
         """Disallow wildcard CORS origins when running in production mode."""
         if self.app_env.strip().lower() == "production" and "*" in self.cors_origins_list:
             raise ValueError("Wildcard '*' in CORS_ORIGINS is not allowed in production.")
+        return self
+
+    @model_validator(mode="after")
+    def validate_discord_ids(self) -> "Settings":
+        """Ensure non-empty DISCORD_GUILD_ID is a positive integer snowflake."""
+        raw_guild = (self.discord_guild_id or "").strip()
+        if raw_guild:
+            if not raw_guild.isdigit() or int(raw_guild) <= 0:
+                raise ValueError("DISCORD_GUILD_ID must be a positive integer Discord server ID.")
         return self
 
 

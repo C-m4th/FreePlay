@@ -6,7 +6,12 @@ import pytest
 from pydantic import ValidationError
 
 from app.core.config import Settings
-from app.core.logging import REDACTED_PLACEHOLDER, SecretRedactingFilter, setup_logging
+from app.core.logging import (
+    REDACTED_PLACEHOLDER,
+    SecretRedactingFilter,
+    sanitize_error_message,
+    setup_logging,
+)
 
 
 def test_missing_gemini_api_key_runs_in_fallback_mode() -> None:
@@ -77,4 +82,92 @@ def test_setup_logging_redacts_emitted_log_messages(caplog: pytest.LogCaptureFix
         logger.info("Debug attempt using %s", secret_key)
 
     assert secret_key not in caplog.text
+    assert REDACTED_PLACEHOLDER in caplog.text
+
+
+def test_broadcast_and_discord_guild_settings_defaults_and_validation() -> None:
+    """Broadcast flood-guard/retry defaults load cleanly and validate DISCORD_GUILD_ID."""
+    settings = Settings(_env_file=None, discord_guild_id="   ", discord_channel_id="   ")
+    assert settings.discord_guild_id_int is None
+    assert settings.discord_channel_id_int is None
+    assert settings.broadcast_interval_minutes == 5
+    assert settings.broadcast_max_age_hours == 48
+    assert settings.broadcast_max_per_sweep == 5
+    assert settings.broadcast_send_delay_seconds == 3.0
+    assert settings.broadcast_max_retries == 3
+    assert settings.broadcast_max_total_attempts == 5
+    assert settings.admin_alert_failure_threshold == 3
+    assert settings.admin_alert_cooldown_seconds == 900.0
+
+    guild_settings = Settings(
+        _env_file=None,
+        discord_guild_id="123456789012345678",
+        discord_channel_id="987654321098765432",
+    )
+    assert guild_settings.discord_guild_id_int == 123456789012345678
+    assert guild_settings.discord_channel_id_int == 987654321098765432
+
+    with pytest.raises(ValidationError, match="DISCORD_GUILD_ID"):
+        Settings(_env_file=None, discord_guild_id="not-a-snowflake")
+
+
+def test_redaction_and_sanitize_error_scrubs_telegram_discord_and_webhooks() -> None:
+    """Telegram bot URLs/tokens, Discord Bot auth, and webhook URLs are always masked."""
+    tg_token = "123456789:AAFakeTelegramBotTokenValue987654321"
+    dc_token = "MTIzNDU2Nzg5MDEyMzQ1Njc4.FakeDiscord.TokenSecretXYZ123"
+    webhook_url = "https://discord.com/api/webhooks/1234567890123/SuperSecretWebhookTokenABC"
+    settings = Settings(
+        _env_file=None,
+        telegram_bot_token=tg_token,
+        discord_bot_token=dc_token,
+        discord_webhook_url=webhook_url,
+    )
+
+    raw_error = (
+        f"HTTP error calling https://api.telegram.org/bot{tg_token}/sendMessage\n"
+        f"with Bot {dc_token} and webhook {webhook_url}"
+    )
+    sanitized = sanitize_error_message(RuntimeError(raw_error), settings, max_chars=250)
+
+    assert "\n" not in sanitized
+    assert tg_token not in sanitized
+    assert dc_token not in sanitized
+    assert "SuperSecretWebhookTokenABC" not in sanitized
+    assert REDACTED_PLACEHOLDER in sanitized
+
+    # Pattern-based redaction works even without matching literal settings values.
+    unconfigured_sanitized = sanitize_error_message(
+        "POST https://api.telegram.org/bot998877665:ZZAnotherFakeBotTokenValue12345/getMe "
+        "and https://ptb.discord.com/api/v10/webhooks/999/AnotherSecretWebhook",
+        max_chars=120,
+    )
+    assert "ZZAnotherFakeBotTokenValue12345" not in unconfigured_sanitized
+    assert "AnotherSecretWebhook" not in unconfigured_sanitized
+    assert len(unconfigured_sanitized) <= 120
+
+
+def test_setup_logging_redacts_third_party_channel_loggers(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Third-party loggers (httpx, telegram, discord, aiohttp) inherit secret redaction."""
+    tg_token = "112233445:AAHiddenThirdPartyTokenValue123456"
+    webhook_url = "https://discord.com/api/webhooks/555666777/SecretHookToken999"
+    settings = Settings(
+        _env_file=None,
+        telegram_bot_token=tg_token,
+        discord_webhook_url=webhook_url,
+    )
+    setup_logging(settings)
+
+    httpx_logger = logging.getLogger("httpx")
+    discord_logger = logging.getLogger("discord")
+    assert httpx_logger.level >= logging.WARNING
+
+    with caplog.at_level(logging.WARNING, logger="httpx"):
+        httpx_logger.warning("Request failed: https://api.telegram.org/bot%s/sendPhoto", tg_token)
+    with caplog.at_level(logging.ERROR, logger="discord"):
+        discord_logger.error("Webhook delivery failed for %s", webhook_url)
+
+    assert tg_token not in caplog.text
+    assert "SecretHookToken999" not in caplog.text
     assert REDACTED_PLACEHOLDER in caplog.text

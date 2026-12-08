@@ -33,6 +33,8 @@ google-genai==3.7.0
 python-telegram-bot==22.8
 discord.py==2.7.1
 audioop-lts==0.2.2
+# Direct async HTTP session dependency for discord.py Webhook.from_url (already locked in requirements.lock)
+aiohttp==3.14.5
 
 # Automated Testing & HTTP Mocking
 pytest==9.2.0

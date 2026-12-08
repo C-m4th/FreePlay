@@ -3,9 +3,9 @@
 > Updated by the agent at the end of every phase. Treat this file as the project's memory.
 
 ## Current status
-- Current phase: Phase 0-M (migration)
-- Last completed gate: none
-- Last git tag: none
+- Current phase: Phase 3 — Telegram + Discord + Dispatcher (in progress: Step 1 complete)
+- Last completed gate: Phase 2 verified (`phase-2-done`, 227/227 offline tests passing, live `gemini-3.5-flash-lite` smoke test passed)
+- Last git tag: `phase-2-done`
 
 ## Phase log
 
@@ -54,6 +54,21 @@
   - `ab24709` `feat(ai): add 429 cooldown circuit-breaker for minute and daily quotas`
   - `1e7c384` `feat(ai): reuse stored non-fallback summaries and retry fallbacks after cooldown`
 ### Phase 3: Telegram + Discord + Dispatcher
+- **Status:** In progress (Step 1 complete; **will pause before Step 3** for user confirmation on GamerPower active-hyperlink attribution)
+- **Completed:**
+  - **Step 1 (`feat(config)`):** Added `DISCORD_GUILD_ID` (optional dev guild sync), broadcast flood-guard/retry-cap/pacing settings (`BROADCAST_INTERVAL_MINUTES`, `BROADCAST_MAX_AGE_HOURS=48`, `BROADCAST_MAX_PER_SWEEP=5`, `BROADCAST_SEND_DELAY_SECONDS=3.0`, `BROADCAST_MAX_RETRIES=3`, `BROADCAST_MAX_TOTAL_ATTEMPTS=5`, `BROADCAST_RETRY_BASE_SECONDS=1.0`, `BROADCAST_RETRY_MAX_SECONDS=30.0`), and admin alert threshold/cooldown settings (`ADMIN_ALERT_FAILURE_THRESHOLD=3`, `ADMIN_ALERT_COOLDOWN_SECONDS=900`) to `Settings` and `backend/.env.example`; pinned `aiohttp==3.14.5` explicitly in `backend/requirements.txt` (already locked in `requirements.lock`); strengthened `SecretRedactingFilter`, `sanitize_error_message()`, and third-party logger filtering (`httpx`, `httpcore`, `telegram`, `discord`, `aiohttp`) for Telegram bot URLs/tokens, Discord Bot headers, and Discord webhook URLs.
+- **Tests / evidence:**
+  - Step 1: `pip check` clean (`No broken requirements found.`), `py_compile` clean, full offline suite **230 passed** (`16.46s`).
+- **GamerPower Attribution Compliance Check (verified against `https://www.gamerpower.com/api-read`):**
+  > **Terms Of Use**
+  >
+  > *"We believe in empowering the gaming community. That's why the GamerPower API is free for both personal and commercial use. We simply ask for attribution with an active hyperlink back to GamerPower.com to spread the word about awesome gaming giveaways."*
+  - **Compliance finding:** Plain-text `"Source: GamerPower"` in Telegram/Discord alert cards does **not** by itself include an active hyperlink back to `GamerPower.com`. Before coding Step 3 (`formatting.py`), ask the user to confirm **Option A** (deterministic formatter adds static `https://www.gamerpower.com` link only when `game.source == "gamerpower"`, while LLM/AI output remains strictly restricted to `game.claim_url`) vs. **Option B** (plain-text `"Source: GamerPower"` in alerts + active hyperlink in Phase 4 Web Portal footer).
+- **Known issues / TODOs:**
+  - Confirm GamerPower active-hyperlink format before starting Step 3.
+  - `ruff` CLI is not installed in `backend/.venv` (only `requirements.txt` runtime/test packages are present).
+- **Next:** Step 2 (`Channel` ABC, `ChannelManager`, `SubscriberRepository`, `BroadcastLogRepository`), then pause for user confirmation before Step 3.
+
 ### Phase 4: Web Portal + Admin Dashboard
 ### Phase 5: Testing, Evaluation, Docs
 ### Phase 6: Extended Channels (optional)
@@ -61,6 +76,7 @@
 ## Decisions register
 | Date | Decision | Reason |
 |---|---|---|
+| 2026-12-08 | Bot lifecycle inside FastAPI `lifespan` (single Uvicorn worker), channel-only `send_alert` (no subscriber DM fan-out in Phase 3), `/latest` reads DB summaries (0 Gemini calls), flood guard (`48h` / `5` per sweep / `3s` delay), lifetime retry cap (`5` attempts -> `"abandoned"`), zero DB DDL changes | Keeps local demo single-command, shares in-process `GeminiRpmLimiter` & `429` cooldown, preserves privacy & rate limits, and reuses existing SQLAlchemy tables cleanly |
 
 ## Open questions for the lecturer / myself
 -
