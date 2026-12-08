@@ -115,6 +115,46 @@ backend\.venv\Scripts\python.exe scripts\eval_ai.py --live --throttle-seconds 4.
 
 - **Sequential Per-Game Fan-Out (Latency Trade-Off):** `BroadcastDispatcher` delivers each game sequentially across enabled channels inside isolated `try/except` blocks rather than firing concurrent DB writes across channels. This prevents SQLite `database is locked` contention and enforces predictable `BROADCAST_SEND_DELAY_SECONDS` (`3.0s`) flood-guard pacing, at the cost of higher worst-case sweep latency if one channel stalls or backs off up to `BROADCAST_RETRY_MAX_SECONDS` (`30s`) before the next channel runs.
 
+### Manual Live Test (Windows PowerShell)
+
+Run all commands from `backend\` using a **single Uvicorn worker** (never `--workers > 1` or `--reload` with live bots). Stop Uvicorn (`Ctrl+C`) before running the one-shot Telegram/Discord scripts so two Telegram pollers do not trigger `409 Conflict`.
+
+1. **Baseline (`ENABLE_TELEGRAM=false`, `ENABLE_DISCORD=false`):**
+   ```powershell
+   .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+   ```
+   In a second PowerShell window (`cd backend`):
+   ```powershell
+   Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" | ConvertTo-Json -Depth 4
+   try { Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/admin/channels/health" } catch { $_.Exception.Response.StatusCode.value__ }
+   $token = .\.venv\Scripts\python.exe -c "from app.core.config import get_settings; from app.core.security import create_access_token; print(create_access_token('admin', get_settings()))"
+   Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/admin/channels/health" -Headers @{ Authorization = "Bearer $token" } | ConvertTo-Json -Depth 4
+   Remove-Variable token
+   ```
+2. **Stage A — Telegram First (`ENABLE_TELEGRAM=true`, `ENABLE_DISCORD=false`):**
+   - Start Uvicorn, verify `/health` shows `telegram: "ok"`, and test `/start`, `/help`, `/subscribe steam`, `/latest`, private DM Q&A, and `/unsubscribe`.
+   - Stop Uvicorn (`Ctrl+C`), then run one ingestion + broadcast cycle and inspect SQLite (never prints secrets):
+   ```powershell
+   .\.venv\Scripts\python.exe ..\scripts\live_ingest_once.py
+   .\.venv\Scripts\python.exe ..\scripts\live_broadcast_once.py
+   .\.venv\Scripts\python.exe ..\scripts\db_inspect.py
+   .\.venv\Scripts\python.exe ..\scripts\live_broadcast_once.py   # confirm sent=0 (zero duplicates)
+   ```
+3. **Stage B — Add Discord (`ENABLE_DISCORD=true`):**
+   - Start Uvicorn, verify `/health` shows both `"ok"`, and test `/latest`, `/subscribe`, `/ask`, and `/unsubscribe`.
+   - Stop Uvicorn (`Ctrl+C`), then run one broadcast cycle with `--discord` (waits for Discord Gateway readiness) and re-check for zero duplicates:
+   ```powershell
+   .\.venv\Scripts\python.exe ..\scripts\live_broadcast_once.py --discord
+   .\.venv\Scripts\python.exe ..\scripts\db_inspect.py
+   .\.venv\Scripts\python.exe ..\scripts\live_broadcast_once.py --discord   # confirm sent=0 (zero duplicates)
+   ```
+4. **Admin Alert Once Without Spamming (`ENABLE_TELEGRAM=true` + `TELEGRAM_ADMIN_CHAT_ID` set, Uvicorn stopped):**
+   ```powershell
+   .\.venv\Scripts\python.exe ..\scripts\live_admin_alert_once.py
+   ```
+
+> **Tip (`BROADCAST_MAX_AGE_HOURS`):** Scheduled/one-shot broadcasts enforce the flood guard (`BROADCAST_MAX_AGE_HOURS=48`, `BROADCAST_MAX_PER_SWEEP=5`, oldest-first, `3s` pacing). If existing games in `freeplay.db` are older than 48 hours during manual testing, either ingest fresh giveaways with `live_ingest_once.py` or temporarily raise `BROADCAST_MAX_AGE_HOURS` (and optionally set `BROADCAST_MAX_PER_SWEEP=2` for a small smoke test) in `backend/.env`, then restore `48` / `5` afterward.
+
 ---
 
 ## Clean-Machine Setup (Windows PowerShell)
