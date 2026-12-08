@@ -11,6 +11,7 @@ from app.channels.base import (
     SendResult,
 )
 from app.channels.manager import ChannelManager
+from app.channels.telegram_channel import TelegramChannel
 
 __all__ = [
     "Channel",
@@ -22,4 +23,5 @@ __all__ = [
     "ChannelStatus",
     "ChannelTransientError",
     "SendResult",
+    "TelegramChannel",
 ]

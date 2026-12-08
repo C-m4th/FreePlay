@@ -3,7 +3,7 @@
 > Updated by the agent at the end of every phase. Treat this file as the project's memory.
 
 ## Current status
-- Current phase: Phase 3 — Telegram + Discord + Dispatcher (in progress: Step 3 complete; stopping after Step 5 with handoff)
+- Current phase: Phase 3 — Telegram + Discord + Dispatcher (in progress: Step 4 complete; Step 5 next before mid-phase handoff)
 - Last completed gate: Phase 2 verified (`phase-2-done`, 227/227 offline tests passing, live `gemini-3.5-flash-lite` smoke test passed)
 - Last git tag: `phase-2-done`
 
@@ -54,17 +54,19 @@
   - `ab24709` `feat(ai): add 429 cooldown circuit-breaker for minute and daily quotas`
   - `1e7c384` `feat(ai): reuse stored non-fallback summaries and retry fallbacks after cooldown`
 ### Phase 3: Telegram + Discord + Dispatcher
-- **Status:** In progress (Step 3 complete; continuing through Step 5 before mid-phase handoff)
+- **Status:** In progress (Step 4 complete; Step 5 next before mid-phase handoff)
 - **Completed:**
   - **Step 1 (`6697b57`, `feat(config)`):** Added `DISCORD_GUILD_ID` (optional dev guild sync), broadcast flood-guard/retry-cap/pacing settings (`BROADCAST_INTERVAL_MINUTES`, `BROADCAST_MAX_AGE_HOURS=48`, `BROADCAST_MAX_PER_SWEEP=5`, `BROADCAST_SEND_DELAY_SECONDS=3.0`, `BROADCAST_MAX_RETRIES=3`, `BROADCAST_MAX_TOTAL_ATTEMPTS=5`, `BROADCAST_RETRY_BASE_SECONDS=1.0`, `BROADCAST_RETRY_MAX_SECONDS=30.0`), and admin alert threshold/cooldown settings (`ADMIN_ALERT_FAILURE_THRESHOLD=3`, `ADMIN_ALERT_COOLDOWN_SECONDS=900`) to `Settings` and `backend/.env.example`; pinned `aiohttp==3.14.5` explicitly in `backend/requirements.txt` (already locked in `requirements.lock`); strengthened `SecretRedactingFilter`, `sanitize_error_message()`, and third-party logger filtering (`httpx`, `httpcore`, `telegram`, `discord`, `aiohttp`) for Telegram bot URLs/tokens, Discord Bot headers, and Discord webhook URLs.
   - **Step 2 (`0c9b6cc`, `feat(channels)`):** Added `Channel` ABC (`send_alert`, `healthcheck`, `name`, `enabled`, `start`, `stop`), `ChannelHealth`, `SendResult`, and typed errors (`ChannelRateLimitError`, `ChannelTransientError`, `ChannelPermanentError`) in `backend/app/channels/base.py`; added `ChannelManager` (skips disabled channels, reports `"disabled"` health, isolates startup/shutdown/health failures) in `backend/app/channels/manager.py`; added privacy-preserving `SubscriberRepository` (strips non-ID/PII keys, immediate hard-delete on `unsubscribe`) and `BroadcastLogRepository` (preserves terminal `"sent"` state, pending query enforces active/unexpired check, 48h window, oldest-first ordering, per-sweep cap, and partial-failure retries) in `backend/app/core/repositories.py`.
   - **Dev Tooling & Style (`740c8e1` `chore(dev)`, `09c14d1` `style(phase3)`):** Added `backend/requirements-dev.txt` (`ruff==0.17.6`, `pytest-cov==7.1.0`) without modifying runtime `requirements.txt` or `requirements.lock`, documented dev install + alert URL rule in `README.md`, and fixed all 8 `ruff` findings across Steps 1–2 files.
-  - **Step 3 (`feat(channels)`):** Added `backend/app/channels/formatting.py` implementing Telegram HTML and Discord Rich Embed formatters (`format_telegram_alert`, `format_telegram_latest`, `format_telegram_qa_reply`, `format_discord_embed`, `format_discord_latest`, `format_discord_qa_reply`) obeying `"claim_url plus one static attribution link owned by the formatter"`, strict platform limits (Telegram `1000/1024` caption, `4000/4096` text; Discord `200/256` title, `1024` field, `5800/6000` total embed, `1950/2000` message), `/latest` 5-game cap, HTML/Markdown/mention escaping, deterministic fallback when `ai_summary` is absent, and truncation preserving both static GamerPower attribution and required disclaimers.
+  - **Step 3 (`3dc868c`, `feat(channels)`):** Added `backend/app/channels/formatting.py` implementing Telegram HTML and Discord Rich Embed formatters (`format_telegram_alert`, `format_telegram_latest`, `format_telegram_qa_reply`, `format_discord_embed`, `format_discord_latest`, `format_discord_qa_reply`) obeying `"claim_url plus one static attribution link owned by the formatter"`, strict platform limits (Telegram `1000/1024` caption, `4000/4096` text; Discord `200/256` title, `1024` field, `5800/6000` total embed, `1950/2000` message), `/latest` 5-game cap, HTML/Markdown/mention escaping, deterministic fallback when `ai_summary` is absent, and truncation preserving both static GamerPower attribution and required disclaimers.
+  - **Step 4 (`feat(telegram)`):** Added `TelegramChannel(Channel)` in `backend/app/channels/telegram_channel.py` (exported in `backend/app/channels/__init__.py`) using `python-telegram-bot==22.8`: non-blocking `Application`/`Updater` polling lifecycle, channel-only `send_alert` (`send_photo` + inline `"Claim Now"` button with `send_message` fallback on missing/bad media and `LinkPreviewOptions(is_disabled=True)`), `RetryAfter` (`int` & `timedelta`) / `TimedOut` / `NetworkError` / `Forbidden` / `BadRequest` mapping with token redaction, `healthcheck()` via `get_me()`, `/start`, `/help`, `/subscribe` (honest DM-not-enabled reply + chat ID & store filters only), `/unsubscribe` (immediate hard-delete), `/latest` (5-game cap, 0 Gemini calls), and private-DM Q&A routed through `GroundedQA` + per-user `SlidingWindowRateLimiter`.
 - **Tests / evidence:**
   - Step 1: `pip check` clean (`No broken requirements found.`), `py_compile` clean, full offline suite **230 passed** (`16.46s`).
   - Step 2: `py_compile` clean, full offline suite **237 passed** (`15.38s`).
   - Dev tooling & style (`09c14d1`): `ruff check` **0 errors** across Steps 1–2 files; full offline suite **237 passed** (`14.01s`).
-  - Step 3: `ruff check` **0 errors** on `formatting.py` + `test_formatting.py`; full offline suite **243 passed** (`13.92s`).
+  - Step 3 (`3dc868c`): `ruff check` **0 errors** on `formatting.py` + `test_formatting.py`; full offline suite **243 passed** (`13.92s`).
+  - Step 4: `ruff check` **0 errors** on `channels/__init__.py`, `telegram_channel.py`, `test_telegram_channel.py`; full offline suite **249 passed** (`15.68s`).
 - **Source Attribution & Terms Compliance (all 3 permitted sources):**
   - **Alert URL Rule:** `claim_url` plus one static attribution link owned by the deterministic formatter (`https://www.gamerpower.com` solely when `game.source == "gamerpower"`); AI/LLM output remains strictly limited to `claim_url`.
   - **1. GamerPower API (`https://www.gamerpower.com/api-read`):**
@@ -77,7 +79,7 @@
     - **Status (Unclear / No Standalone RSS Clause):** GamerPower does not publish a separate RSS-specific attribution clause beyond its general site Terms of Use (personal, non-commercial limited license; no commercial resale/exploitation) and its API Terms of Use (active hyperlink back to `GamerPower.com`). Academic non-commercial showcase usage fits the personal/non-commercial scope; currently the formatter triggers the static GamerPower hyperlink strictly on `game.source == "gamerpower"` (and GamerPower items normally ingest/dedup via `GamerPowerSource`). Flagged in Open Questions whether `game.source == "rss"` entries from `gamerpower.com` should also emit the GamerPower hyperlink.
 - **Known issues / TODOs:**
   - Confirm if `game.source == "rss"` entries from `gamerpower.com` (`source_attribution` starting with `"GamerPower"`) should also receive the static GamerPower hyperlink.
-- **Next:** Step 4 (`telegram_channel.py`), then Step 5 (`discord_channel.py`) + mid-phase handoff.
+- **Next:** Step 5 (`discord_channel.py`) + mid-phase handoff.
 
 ### Phase 4: Web Portal + Admin Dashboard
 ### Phase 5: Testing, Evaluation, Docs
