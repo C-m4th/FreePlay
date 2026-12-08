@@ -1,7 +1,7 @@
 """Lifecycle and health coordinator for registered messaging channels."""
 
-from collections.abc import Sequence
 import logging
+from collections.abc import Sequence
 
 from app.channels.base import Channel, ChannelHealth
 from app.core.config import Settings
@@ -46,7 +46,7 @@ class ChannelManager:
             try:
                 await channel.start()
                 logger.info("Channel '%s' started.", channel.name)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - isolate per-channel startup faults
                 reason = sanitize_error_message(exc, self._settings)
                 logger.error("Failed to start channel '%s': %s", channel.name, reason)
 
@@ -58,7 +58,7 @@ class ChannelManager:
             try:
                 await channel.stop()
                 logger.info("Channel '%s' stopped cleanly.", channel.name)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - isolate per-channel shutdown faults
                 reason = sanitize_error_message(exc, self._settings)
                 logger.error("Error stopping channel '%s': %s", channel.name, reason)
 
@@ -79,7 +79,7 @@ class ChannelManager:
                 continue
             try:
                 health = await channel.healthcheck()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - isolate per-channel probe faults
                 reason = sanitize_error_message(exc, self._settings)
                 logger.warning("Healthcheck failed for channel '%s': %s", channel.name, reason)
                 health = ChannelHealth(

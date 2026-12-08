@@ -106,8 +106,8 @@ class Channel(ABC):
 
     async def start(self) -> None:
         """Start background listeners/connections when enabled (optional lifecycle hook)."""
-        return None
+        return
 
     async def stop(self) -> None:
         """Gracefully disconnect and release resources (optional lifecycle hook)."""
-        return None
+        return

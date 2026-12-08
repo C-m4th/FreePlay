@@ -137,9 +137,8 @@ class Settings(BaseSettings):
     def validate_discord_ids(self) -> "Settings":
         """Ensure non-empty DISCORD_GUILD_ID is a positive integer snowflake."""
         raw_guild = (self.discord_guild_id or "").strip()
-        if raw_guild:
-            if not raw_guild.isdigit() or int(raw_guild) <= 0:
-                raise ValueError("DISCORD_GUILD_ID must be a positive integer Discord server ID.")
+        if raw_guild and (not raw_guild.isdigit() or int(raw_guild) <= 0):
+            raise ValueError("DISCORD_GUILD_ID must be a positive integer Discord server ID.")
         return self
 
 

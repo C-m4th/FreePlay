@@ -1,9 +1,9 @@
 """Structured application logging with automatic secret redaction."""
 
-from collections.abc import Iterable
 import logging
 import re
 import time
+from collections.abc import Iterable
 
 from app.core.config import Settings
 
