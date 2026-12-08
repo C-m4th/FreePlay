@@ -20,15 +20,24 @@ from app.channels.formatting import (
     format_telegram_alert,
     format_telegram_latest,
     format_telegram_qa_reply,
+    is_gamerpower_attributed,
     telegram_visible_length,
 )
 from app.models import Game, compute_url_hash
 
 _URL_EXTRACT_RE = re.compile(r"https?://[^\s<>\"')\]]+")
 
+_DEFAULT_ATTRIBUTION_BY_SOURCE: dict[str, str] = {
+    "gamerpower": "GamerPower (https://www.gamerpower.com)",
+    "cheapshark": "CheapShark (https://www.cheapshark.com)",
+    "rss": "RSS (feeds.example.org)",
+}
+
 
 def _make_game(**overrides: object) -> Game:
     claim_url = str(overrides.pop("claim_url", "https://www.gamerpower.com/open/test-game"))
+    source = str(overrides.get("source", "gamerpower"))
+    default_attr = _DEFAULT_ATTRIBUTION_BY_SOURCE.get(source.strip().lower())
     defaults: dict[str, object] = {
         "id": 1,
         "title": "Starfall Odyssey",
@@ -36,7 +45,7 @@ def _make_game(**overrides: object) -> Game:
         "store": "epic",
         "source": "gamerpower",
         "source_id": "gp-1",
-        "source_attribution": "GamerPower (https://www.gamerpower.com)",
+        "source_attribution": default_attr,
         "claim_url": claim_url,
         "claim_url_hash": compute_url_hash(claim_url),
         "image_url": "https://cdn.example.com/starfall.jpg",
@@ -54,32 +63,120 @@ def _make_game(**overrides: object) -> Game:
     return Game(**defaults)
 
 
-def test_gamerpower_attribution_link_present_only_for_gamerpower_source() -> None:
-    """Static GamerPower hyperlink appears for gamerpower source and never for other sources."""
-    gp_game = _make_game(source="gamerpower")
-    tg_gp = format_telegram_alert(gp_game)
+def test_gamerpower_attribution_for_api_and_gamerpower_rss_only() -> None:
+    """Static GamerPower link appears for GamerPower API and gamerpower.com RSS items only."""
     expected_tg_link = f'Source: <a href="{GAMERPOWER_ATTRIBUTION_URL}">GamerPower</a>'
-    assert expected_tg_link in tg_gp.caption_html
-    assert expected_tg_link in tg_gp.text_html
+    expected_dc_link = f"[GamerPower]({GAMERPOWER_ATTRIBUTION_URL})"
 
-    dc_gp = format_discord_embed(gp_game)
-    source_fields = [f for f in dc_gp.fields if f.name == "Source"]
-    assert len(source_fields) == 1
-    assert source_fields[0].value == f"[GamerPower]({GAMERPOWER_ATTRIBUTION_URL})"
-    assert GAMERPOWER_ATTRIBUTION_URL not in (dc_gp.footer.text or "")
+    gp_api = _make_game(source="gamerpower")
+    gp_rss_full = _make_game(
+        id=2,
+        source="rss",
+        source_attribution="GamerPower (https://www.gamerpower.com)",
+        claim_url="https://www.gamerpower.com/open/limbo",
+    )
+    gp_rss_feed_attr_only = _make_game(
+        id=3,
+        source="rss",
+        source_attribution="GamerPower (https://www.gamerpower.com)",
+        claim_url="https://store.epicgames.com/en-US/p/limbo",
+    )
+    gp_rss_claim_host_only = _make_game(
+        id=4,
+        source="rss",
+        source_attribution=None,
+        claim_url="https://www.gamerpower.com/open/limbo-only",
+    )
 
-    for other_source, expected_label in (("cheapshark", "CheapShark"), ("rss", "RSS Feed")):
-        other_claim = "https://www.cheapshark.com/redirect?dealID=xyz"
-        other_game = _make_game(source=other_source, claim_url=other_claim)
+    for attributed_game in (gp_api, gp_rss_full, gp_rss_feed_attr_only, gp_rss_claim_host_only):
+        assert is_gamerpower_attributed(attributed_game) is True
+
+        tg = format_telegram_alert(attributed_game)
+        assert expected_tg_link in tg.caption_html
+        assert expected_tg_link in tg.text_html
+
+        tg_latest = format_telegram_latest([attributed_game])
+        assert expected_tg_link in tg_latest
+
+        dc = format_discord_embed(attributed_game)
+        source_fields = [f for f in dc.fields if f.name == "Source"]
+        assert len(source_fields) == 1
+        assert source_fields[0].value == expected_dc_link
+        assert GAMERPOWER_ATTRIBUTION_URL not in (dc.footer.text or "")
+
+        dc_latest = format_discord_latest([attributed_game])
+        assert expected_dc_link in (dc_latest.fields[0].value or "")
+
+    # CheapShark items and non-gamerpower.com RSS feeds must never emit GamerPower attribution.
+    non_gp_cases = (
+        (
+            _make_game(
+                id=5,
+                source="cheapshark",
+                source_attribution="CheapShark (https://www.cheapshark.com)",
+                claim_url="https://www.cheapshark.com/redirect?dealID=xyz",
+            ),
+            "CheapShark",
+        ),
+        (
+            _make_game(
+                id=6,
+                source="rss",
+                source_attribution="RSS (feeds.example.org)",
+                claim_url="https://store.steampowered.com/app/42",
+            ),
+            "RSS Feed",
+        ),
+    )
+    for other_game, expected_label in non_gp_cases:
+        assert is_gamerpower_attributed(other_game) is False
+
         tg_other = format_telegram_alert(other_game)
         assert GAMERPOWER_ATTRIBUTION_URL not in tg_other.caption_html
         assert GAMERPOWER_ATTRIBUTION_URL not in tg_other.text_html
         assert f"Source: {expected_label}" in tg_other.caption_html
 
+        tg_other_latest = format_telegram_latest([other_game])
+        assert GAMERPOWER_ATTRIBUTION_URL not in tg_other_latest
+        assert f"Source: {expected_label}" in tg_other_latest
+
         dc_other = format_discord_embed(other_game)
         other_source_field = next(f for f in dc_other.fields if f.name == "Source")
         assert other_source_field.value == expected_label
         assert GAMERPOWER_ATTRIBUTION_URL not in str(dc_other.to_dict())
+
+        dc_other_latest = format_discord_latest([other_game])
+        assert GAMERPOWER_ATTRIBUTION_URL not in str(dc_other_latest.to_dict())
+        assert f"Source: {expected_label}" in (dc_other_latest.fields[0].value or "")
+
+
+def test_gamerpower_rss_attribution_rejects_lookalike_hosts_and_ai_urls() -> None:
+    """Lookalike feed hosts and AI-generated URLs never trigger GamerPower attribution."""
+    lookalike_hosts = (
+        _make_game(
+            source="rss",
+            source_attribution="RSS (notgamerpower.com)",
+            claim_url="https://notgamerpower.com/open/fake",
+        ),
+        _make_game(
+            source="rss",
+            source_attribution="RSS (gamerpower.com.evil.example)",
+            claim_url="https://gamerpower.com.evil.example/open/fake",
+        ),
+        _make_game(
+            source="rss",
+            source_attribution="RSS (feeds.example.org)",
+            claim_url="https://store.steampowered.com/app/99",
+            ai_summary="Check https://www.gamerpower.com for more giveaways.",
+        ),
+    )
+    for game in lookalike_hosts:
+        assert is_gamerpower_attributed(game) is False
+        tg = format_telegram_alert(game)
+        assert GAMERPOWER_ATTRIBUTION_URL not in tg.caption_html
+        assert GAMERPOWER_ATTRIBUTION_URL not in tg.text_html
+        dc = format_discord_embed(game)
+        assert GAMERPOWER_ATTRIBUTION_URL not in str(dc.to_dict())
 
 
 def test_malicious_title_and_summary_cannot_inject_formatting_or_urls() -> None:

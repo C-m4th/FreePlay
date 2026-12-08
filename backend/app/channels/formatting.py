@@ -3,7 +3,9 @@
 Outbound alert URL rule:
     Alert messages may contain ONLY the stored ``claim_url`` plus one static
     attribution link owned by this deterministic formatter
-    (``https://www.gamerpower.com`` solely when ``game.source == "gamerpower"``).
+    (``https://www.gamerpower.com`` when ``game.source == "gamerpower"`` or when
+    ``game.source == "rss"`` and stored feed/claim metadata indicates a
+    ``gamerpower.com`` feed, never from AI output).
     AI/LLM output remains strictly limited to ``claim_url`` via ``app.ai.guardrails``.
 """
 
@@ -35,6 +37,8 @@ DISCORD_EMBED_MAX_TOTAL = 5800  # Discord Embed API limit: 6000
 DISCORD_MESSAGE_MAX_CHARS = 1950  # Discord message content limit: 2000
 
 _HTML_TAG_RE = re.compile(r"</?(?:b|i|code|a(?:\s+[^>]*)?)>")
+_PAREN_CONTENT_RE = re.compile(r"\(([^)]+)\)")
+_ATTRIBUTION_URL_RE = re.compile(r"https?://[^\s<>\"')]+", re.IGNORECASE)
 _SOURCE_LABELS: dict[str, str] = {
     "gamerpower": "GamerPower",
     "cheapshark": "CheapShark",
@@ -156,14 +160,74 @@ def _resolve_card_fields(
     return title, summary, tags, platform, expiry, worth, store_name, is_fallback, disclaimer
 
 
+def _is_gamerpower_hostname(host: str | None) -> bool:
+    """Return True when host is exactly gamerpower.com or a subdomain thereof."""
+    if not host or not isinstance(host, str):
+        return False
+    cleaned = host.strip().lower().rstrip(".")
+    if not cleaned or any(ch.isspace() or ch in "/:@" for ch in cleaned):
+        return False
+    return cleaned == "gamerpower.com" or cleaned.endswith(".gamerpower.com")
+
+
+def _url_has_gamerpower_host(url: str | None) -> bool:
+    """Return True when url is an http(s) URL whose host belongs to gamerpower.com."""
+    if not url or not isinstance(url, str):
+        return False
+    cleaned = url.strip()
+    if not cleaned or any(ch.isspace() for ch in cleaned):
+        return False
+    try:
+        parts = urlsplit(cleaned)
+    except ValueError:
+        return False
+    if parts.scheme.lower() not in ("http", "https"):
+        return False
+    return _is_gamerpower_hostname(parts.hostname)
+
+
+def _attribution_has_gamerpower_host(source_attribution: str | None) -> bool:
+    """Return True when stored source_attribution references a gamerpower.com feed host."""
+    if not source_attribution or not isinstance(source_attribution, str):
+        return False
+    cleaned = source_attribution.strip()
+    if not cleaned:
+        return False
+    if _url_has_gamerpower_host(cleaned):
+        return True
+    for matched_url in _ATTRIBUTION_URL_RE.findall(cleaned):
+        if _url_has_gamerpower_host(matched_url):
+            return True
+    for candidate in _PAREN_CONTENT_RE.findall(cleaned):
+        if _url_has_gamerpower_host(candidate) or _is_gamerpower_hostname(candidate):
+            return True
+    return False
+
+
+def is_gamerpower_attributed(game: Game) -> bool:
+    """Return True for gamerpower API items or RSS items from a gamerpower.com feed.
+
+    Determined strictly from stored source, source_attribution, and claim_url metadata,
+    never from AI-generated fields.
+    """
+    source = (game.source or "").strip().lower()
+    if source == "gamerpower":
+        return True
+    if source != "rss":
+        return False
+    return _url_has_gamerpower_host(game.claim_url) or _attribution_has_gamerpower_host(
+        game.source_attribution
+    )
+
+
 def _telegram_source_line(game: Game) -> str:
-    if (game.source or "").strip().lower() == "gamerpower":
+    if is_gamerpower_attributed(game):
         return f'Source: <a href="{GAMERPOWER_ATTRIBUTION_URL}">GamerPower</a>'
     return f"Source: {escape_telegram_html(_plain_source_label(game.source))}"
 
 
 def _discord_source_value(game: Game) -> str:
-    if (game.source or "").strip().lower() == "gamerpower":
+    if is_gamerpower_attributed(game):
         return f"[GamerPower]({GAMERPOWER_ATTRIBUTION_URL})"
     return escape_discord_text(_plain_source_label(game.source))
 
