@@ -1,7 +1,8 @@
 """Database repository layer for idempotent game upserts, queries, and audits."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, func, or_, select
@@ -13,7 +14,9 @@ from app.ingestion.dedup import merge_string_lists
 from app.ingestion.normalizer import canonicalize_store_filter
 from app.models.ai_call_log import AICallLog
 from app.models.audit_log import AuditLog
+from app.models.broadcast_log import BroadcastLog
 from app.models.game import Game, utc_now
+from app.models.subscriber import Subscriber
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -320,4 +323,267 @@ class AuditLogRepository:
         if event_type:
             stmt = stmt.where(AuditLog.event_type == event_type)
         stmt = stmt.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit)
+        return list(session.scalars(stmt).all())
+
+
+class SubscriberRepository:
+    """Privacy-by-design repository storing only platform IDs and preferences."""
+
+    _ALLOWED_PREFERENCE_KEYS = frozenset({"stores", "guild_id", "channel_id"})
+
+    @classmethod
+    def sanitize_preferences(cls, preferences: dict[str, Any] | None) -> dict[str, Any]:
+        """Keep only safe notification preferences; strip any PII keys."""
+        if not preferences:
+            return {}
+        cleaned: dict[str, Any] = {}
+        for key, value in preferences.items():
+            if key not in cls._ALLOWED_PREFERENCE_KEYS:
+                continue
+            if key == "stores":
+                if isinstance(value, (list, tuple, set)):
+                    stores = sorted(
+                        {
+                            canonicalize_store_filter(str(item))
+                            for item in value
+                            if str(item).strip()
+                        }
+                    )
+                    cleaned["stores"] = [store for store in stores if store]
+            elif value is not None and str(value).strip():
+                cleaned[key] = str(value).strip()
+        return cleaned
+
+    @staticmethod
+    def get(session: Session, *, platform: str, chat_id: str) -> Subscriber | None:
+        """Fetch a subscriber row by (platform, chat_id)."""
+        stmt = select(Subscriber).where(
+            Subscriber.platform == platform.strip().lower(),
+            Subscriber.chat_id == chat_id.strip(),
+        )
+        return session.scalars(stmt).first()
+
+    @classmethod
+    def subscribe(
+        cls,
+        session: Session,
+        *,
+        platform: str,
+        chat_id: str,
+        preferences: dict[str, Any] | None = None,
+    ) -> tuple[Subscriber, bool]:
+        """Idempotently create or update a subscriber; returns (subscriber, created)."""
+        clean_platform = (platform or "").strip().lower()
+        clean_chat_id = (chat_id or "").strip()
+        if not clean_platform or not clean_chat_id:
+            raise ValueError("platform and chat_id must be non-empty.")
+
+        clean_prefs = cls.sanitize_preferences(preferences)
+        existing = cls.get(session, platform=clean_platform, chat_id=clean_chat_id)
+        if existing is not None:
+            if clean_prefs:
+                existing.preferences = clean_prefs
+                session.flush()
+            return existing, False
+
+        row = Subscriber(
+            platform=clean_platform,
+            chat_id=clean_chat_id,
+            preferences=clean_prefs,
+        )
+        try:
+            with session.begin_nested():
+                session.add(row)
+                session.flush()
+            return row, True
+        except IntegrityError:
+            existing = cls.get(session, platform=clean_platform, chat_id=clean_chat_id)
+            if existing is None:
+                raise
+            if clean_prefs:
+                existing.preferences = clean_prefs
+                session.flush()
+            return existing, False
+
+    @staticmethod
+    def unsubscribe(session: Session, *, platform: str, chat_id: str) -> bool:
+        """Immediately hard-delete a subscriber record; return True if removed."""
+        existing = SubscriberRepository.get(session, platform=platform, chat_id=chat_id)
+        if existing is None:
+            return False
+        session.delete(existing)
+        session.flush()
+        return True
+
+    @staticmethod
+    def list_by_platform(session: Session, platform: str) -> list[Subscriber]:
+        """Return subscribers for a given platform ordered by signup time."""
+        stmt = (
+            select(Subscriber)
+            .where(Subscriber.platform == platform.strip().lower())
+            .order_by(Subscriber.created_at.asc(), Subscriber.id.asc())
+        )
+        return list(session.scalars(stmt).all())
+
+    @staticmethod
+    def count(session: Session, platform: str | None = None) -> int:
+        """Return subscriber count overall or for one platform."""
+        stmt = select(func.count()).select_from(Subscriber)
+        if platform is not None and platform.strip():
+            stmt = stmt.where(Subscriber.platform == platform.strip().lower())
+        return int(session.scalar(stmt) or 0)
+
+
+class BroadcastLogRepository:
+    """Repository for per-(game, channel) delivery state and idempotency queries."""
+
+    TERMINAL_STATUSES = frozenset({"sent", "abandoned"})
+
+    @staticmethod
+    def get_for_game_channel(
+        session: Session,
+        *,
+        game_id: int,
+        channel_name: str,
+    ) -> BroadcastLog | None:
+        """Fetch the BroadcastLog row for a specific (game_id, channel_name)."""
+        stmt = select(BroadcastLog).where(
+            BroadcastLog.game_id == game_id,
+            BroadcastLog.channel_name == channel_name,
+        )
+        return session.scalars(stmt).first()
+
+    @classmethod
+    def is_sent(cls, session: Session, *, game_id: int, channel_name: str) -> bool:
+        """Return True if the game has already been successfully sent to this channel."""
+        row = cls.get_for_game_channel(session, game_id=game_id, channel_name=channel_name)
+        return row is not None and row.status == "sent"
+
+    @classmethod
+    def is_terminal(cls, session: Session, *, game_id: int, channel_name: str) -> bool:
+        """Return True if the (game_id, channel_name) pair is sent or abandoned."""
+        row = cls.get_for_game_channel(session, game_id=game_id, channel_name=channel_name)
+        return row is not None and row.status in cls.TERMINAL_STATUSES
+
+    @classmethod
+    def record_outcome(
+        cls,
+        session: Session,
+        *,
+        game_id: int,
+        channel_name: str,
+        status: str,
+        attempts_delta: int = 1,
+        error_message: str | None = None,
+        now: datetime | None = None,
+    ) -> BroadcastLog:
+        """Insert or update a BroadcastLog row while preserving terminal 'sent' state."""
+        cutoff = _as_utc(now) if now is not None else utc_now()
+        delta = max(0, int(attempts_delta))
+        existing = cls.get_for_game_channel(session, game_id=game_id, channel_name=channel_name)
+        if existing is not None:
+            # Never overwrite a successful send so re-runs cannot cause duplicates.
+            if existing.status == "sent":
+                return existing
+            existing.attempts = existing.attempts + delta
+            existing.status = status
+            existing.error_message = error_message
+            existing.sent_at = cutoff
+            session.flush()
+            return existing
+
+        entry = BroadcastLog(
+            game_id=game_id,
+            channel_name=channel_name,
+            status=status,
+            attempts=max(1, delta) if delta > 0 else 0,
+            error_message=error_message,
+            sent_at=cutoff,
+        )
+        try:
+            with session.begin_nested():
+                session.add(entry)
+                session.flush()
+            return entry
+        except IntegrityError:
+            existing = cls.get_for_game_channel(
+                session, game_id=game_id, channel_name=channel_name
+            )
+            if existing is None:
+                raise
+            if existing.status == "sent":
+                return existing
+            existing.attempts = existing.attempts + delta
+            existing.status = status
+            existing.error_message = error_message
+            existing.sent_at = cutoff
+            session.flush()
+            return existing
+
+    @classmethod
+    def list_pending_games_for_channels(
+        cls,
+        session: Session,
+        *,
+        channel_names: Sequence[str],
+        now: datetime | None = None,
+        max_age_hours: int | None = 48,
+        limit: int | None = 5,
+        game_ids: Sequence[int] | None = None,
+    ) -> list[Game]:
+        """Return active, unexpired games needing delivery to >= 1 enabled channel, oldest first."""
+        unique_channels = list(
+            dict.fromkeys(name.strip() for name in channel_names if name and name.strip())
+        )
+        if not unique_channels:
+            return []
+        if game_ids is not None and not list(game_ids):
+            return []
+
+        cutoff = _as_utc(now) if now is not None else utc_now()
+        conditions = [
+            Game.status == "active",
+            or_(Game.end_date.is_(None), Game.end_date > cutoff),
+        ]
+        if max_age_hours is not None:
+            conditions.append(Game.first_seen >= cutoff - timedelta(hours=max_age_hours))
+        if game_ids is not None:
+            conditions.append(Game.id.in_(list(game_ids)))
+
+        terminal_count_subq = (
+            select(func.count(BroadcastLog.id))
+            .where(
+                BroadcastLog.game_id == Game.id,
+                BroadcastLog.channel_name.in_(unique_channels),
+                BroadcastLog.status.in_(cls.TERMINAL_STATUSES),
+            )
+            .correlate(Game)
+            .scalar_subquery()
+        )
+        conditions.append(terminal_count_subq < len(unique_channels))
+
+        stmt = (
+            select(Game)
+            .where(*conditions)
+            .order_by(Game.first_seen.asc(), Game.id.asc())
+        )
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        return list(session.scalars(stmt).all())
+
+    @staticmethod
+    def list_recent(
+        session: Session,
+        *,
+        limit: int = 50,
+        channel_name: str | None = None,
+        status: str | None = None,
+    ) -> list[BroadcastLog]:
+        """Return recent broadcast log rows ordered newest-first."""
+        stmt = select(BroadcastLog)
+        if channel_name:
+            stmt = stmt.where(BroadcastLog.channel_name == channel_name)
+        if status:
+            stmt = stmt.where(BroadcastLog.status == status)
+        stmt = stmt.order_by(BroadcastLog.sent_at.desc(), BroadcastLog.id.desc()).limit(limit)
         return list(session.scalars(stmt).all())

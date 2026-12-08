@@ -3,7 +3,7 @@
 > Updated by the agent at the end of every phase. Treat this file as the project's memory.
 
 ## Current status
-- Current phase: Phase 3 — Telegram + Discord + Dispatcher (in progress: Step 1 complete)
+- Current phase: Phase 3 — Telegram + Discord + Dispatcher (Steps 1–2 complete; paused before Step 3 awaiting GamerPower attribution confirmation)
 - Last completed gate: Phase 2 verified (`phase-2-done`, 227/227 offline tests passing, live `gemini-3.5-flash-lite` smoke test passed)
 - Last git tag: `phase-2-done`
 
@@ -54,20 +54,24 @@
   - `ab24709` `feat(ai): add 429 cooldown circuit-breaker for minute and daily quotas`
   - `1e7c384` `feat(ai): reuse stored non-fallback summaries and retry fallbacks after cooldown`
 ### Phase 3: Telegram + Discord + Dispatcher
-- **Status:** In progress (Step 1 complete; **will pause before Step 3** for user confirmation on GamerPower active-hyperlink attribution)
+- **Status:** In progress (Steps 1–2 complete; **paused before Step 3** for user confirmation on GamerPower active-hyperlink attribution)
 - **Completed:**
-  - **Step 1 (`feat(config)`):** Added `DISCORD_GUILD_ID` (optional dev guild sync), broadcast flood-guard/retry-cap/pacing settings (`BROADCAST_INTERVAL_MINUTES`, `BROADCAST_MAX_AGE_HOURS=48`, `BROADCAST_MAX_PER_SWEEP=5`, `BROADCAST_SEND_DELAY_SECONDS=3.0`, `BROADCAST_MAX_RETRIES=3`, `BROADCAST_MAX_TOTAL_ATTEMPTS=5`, `BROADCAST_RETRY_BASE_SECONDS=1.0`, `BROADCAST_RETRY_MAX_SECONDS=30.0`), and admin alert threshold/cooldown settings (`ADMIN_ALERT_FAILURE_THRESHOLD=3`, `ADMIN_ALERT_COOLDOWN_SECONDS=900`) to `Settings` and `backend/.env.example`; pinned `aiohttp==3.14.5` explicitly in `backend/requirements.txt` (already locked in `requirements.lock`); strengthened `SecretRedactingFilter`, `sanitize_error_message()`, and third-party logger filtering (`httpx`, `httpcore`, `telegram`, `discord`, `aiohttp`) for Telegram bot URLs/tokens, Discord Bot headers, and Discord webhook URLs.
+  - **Step 1 (`6697b57`, `feat(config)`):** Added `DISCORD_GUILD_ID` (optional dev guild sync), broadcast flood-guard/retry-cap/pacing settings (`BROADCAST_INTERVAL_MINUTES`, `BROADCAST_MAX_AGE_HOURS=48`, `BROADCAST_MAX_PER_SWEEP=5`, `BROADCAST_SEND_DELAY_SECONDS=3.0`, `BROADCAST_MAX_RETRIES=3`, `BROADCAST_MAX_TOTAL_ATTEMPTS=5`, `BROADCAST_RETRY_BASE_SECONDS=1.0`, `BROADCAST_RETRY_MAX_SECONDS=30.0`), and admin alert threshold/cooldown settings (`ADMIN_ALERT_FAILURE_THRESHOLD=3`, `ADMIN_ALERT_COOLDOWN_SECONDS=900`) to `Settings` and `backend/.env.example`; pinned `aiohttp==3.14.5` explicitly in `backend/requirements.txt` (already locked in `requirements.lock`); strengthened `SecretRedactingFilter`, `sanitize_error_message()`, and third-party logger filtering (`httpx`, `httpcore`, `telegram`, `discord`, `aiohttp`) for Telegram bot URLs/tokens, Discord Bot headers, and Discord webhook URLs.
+  - **Step 2 (`feat(channels)`):** Added `Channel` ABC (`send_alert`, `healthcheck`, `name`, `enabled`, `start`, `stop`), `ChannelHealth`, `SendResult`, and typed errors (`ChannelRateLimitError`, `ChannelTransientError`, `ChannelPermanentError`) in `backend/app/channels/base.py`; added `ChannelManager` (skips disabled channels, reports `"disabled"` health, isolates startup/shutdown/health failures) in `backend/app/channels/manager.py`; added privacy-preserving `SubscriberRepository` (strips non-ID/PII keys, immediate hard-delete on `unsubscribe`) and `BroadcastLogRepository` (preserves terminal `"sent"` state, pending query enforces active/unexpired check, 48h window, oldest-first ordering, per-sweep cap, and partial-failure retries) in `backend/app/core/repositories.py`.
 - **Tests / evidence:**
   - Step 1: `pip check` clean (`No broken requirements found.`), `py_compile` clean, full offline suite **230 passed** (`16.46s`).
+  - Step 2: `py_compile` clean, full offline suite **237 passed** (`15.38s`).
 - **GamerPower Attribution Compliance Check (verified against `https://www.gamerpower.com/api-read`):**
   > **Terms Of Use**
   >
   > *"We believe in empowering the gaming community. That's why the GamerPower API is free for both personal and commercial use. We simply ask for attribution with an active hyperlink back to GamerPower.com to spread the word about awesome gaming giveaways."*
-  - **Compliance finding:** Plain-text `"Source: GamerPower"` in Telegram/Discord alert cards does **not** by itself include an active hyperlink back to `GamerPower.com`. Before coding Step 3 (`formatting.py`), ask the user to confirm **Option A** (deterministic formatter adds static `https://www.gamerpower.com` link only when `game.source == "gamerpower"`, while LLM/AI output remains strictly restricted to `game.claim_url`) vs. **Option B** (plain-text `"Source: GamerPower"` in alerts + active hyperlink in Phase 4 Web Portal footer).
+  - **Compliance finding:** Plain-text `"Source: GamerPower"` in Telegram/Discord alert cards does **not** by itself include an active hyperlink back to `GamerPower.com`. **Paused before Step 3 (`formatting.py`)** for user confirmation:
+    - **Option A (Recommended — Strict ToS compliance):** Keep AI/LLM output strictly restricted to `game.claim_url`, AND allow the deterministic formatter (never the LLM) to emit one hardcoded static active hyperlink (`https://www.gamerpower.com`) ONLY when `game.source == "gamerpower"` (Telegram HTML: `Source: <a href="https://www.gamerpower.com">GamerPower</a>` with link preview disabled; Discord Embed: `Source: [GamerPower](https://www.gamerpower.com)` in a field/description since embed footers do not render markdown links).
+    - **Option B (Strict single-URL alert rule):** Keep plain-text `"Source: GamerPower"` in alert cards (so `game.claim_url` is strictly the only outbound URL in alerts) and satisfy the active-hyperlink clause via the Phase 4 Web Portal footer.
 - **Known issues / TODOs:**
-  - Confirm GamerPower active-hyperlink format before starting Step 3.
+  - Confirm GamerPower active-hyperlink format (**Option A** vs **Option B**) before starting Step 3.
   - `ruff` CLI is not installed in `backend/.venv` (only `requirements.txt` runtime/test packages are present).
-- **Next:** Step 2 (`Channel` ABC, `ChannelManager`, `SubscriberRepository`, `BroadcastLogRepository`), then pause for user confirmation before Step 3.
+- **Next:** Step 3 (`formatting.py` — Telegram HTML & Discord Embed formatters), then Step 4 (`telegram_channel.py`), then Step 5 (`discord_channel.py`) + mid-phase handoff.
 
 ### Phase 4: Web Portal + Admin Dashboard
 ### Phase 5: Testing, Evaluation, Docs
