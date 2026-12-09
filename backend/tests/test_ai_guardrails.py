@@ -7,6 +7,8 @@ import pytest
 from app.ai.disclaimer import (
     AI_DISCLAIMER,
     FALLBACK_DISCLAIMER,
+    REFUSAL_DISCLAIMER,
+    TEMPLATE_DISCLAIMER,
     disclaimer_for,
     inject_disclaimer,
 )
@@ -174,13 +176,20 @@ def test_disclaimer_is_idempotent_and_variant_specific() -> None:
     once = inject_disclaimer("Hello", is_fallback=False)
     assert once.endswith(AI_DISCLAIMER)
     assert inject_disclaimer(once, is_fallback=False) == once
-    assert inject_disclaimer("Hello", is_fallback=True).endswith(FALLBACK_DISCLAIMER)
+    assert inject_disclaimer("Hello", is_fallback=True).endswith(TEMPLATE_DISCLAIMER)
+    assert inject_disclaimer("Nope", is_fallback=True, is_refusal=True).endswith(REFUSAL_DISCLAIMER)
     assert disclaimer_for(True) != disclaimer_for(False)
-    expected_phrase = (
+    assert disclaimer_for(True, is_refusal=True) == REFUSAL_DISCLAIMER
+    expected_ai_phrase = (
         "AI-assisted response — verify final specs and expiry on the official store page."
     )
-    assert AI_DISCLAIMER == expected_phrase
-    assert expected_phrase in FALLBACK_DISCLAIMER
+    assert AI_DISCLAIMER == expected_ai_phrase
+    assert FALLBACK_DISCLAIMER == TEMPLATE_DISCLAIMER
+    assert "Summary generated from store data" in TEMPLATE_DISCLAIMER
+    assert "AI-assisted response" not in TEMPLATE_DISCLAIMER
+    assert "Template fallback" not in TEMPLATE_DISCLAIMER
+    assert "Template fallback" not in REFUSAL_DISCLAIMER
+    assert "AI-assisted response" not in REFUSAL_DISCLAIMER
 
 
 def _game_read(**overrides: object) -> GameRead:

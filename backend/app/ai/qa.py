@@ -94,13 +94,14 @@ class GroundedQA:
             fallback_reason=reason,
             game_id=game_ids[0] if len(game_ids) == 1 else None,
         )
+        is_refusal = status in ("blocked", "off_topic")
         return ChatResult(
-            answer=inject_disclaimer(text, is_fallback=is_fallback),
+            answer=inject_disclaimer(text, is_fallback=is_fallback, is_refusal=is_refusal),
             status=status,
             is_fallback=is_fallback,
             fallback_reason=reason,
             game_ids=game_ids,
-            disclaimer=disclaimer_for(is_fallback),
+            disclaimer=disclaimer_for(is_fallback, is_refusal=is_refusal),
             latency_ms=latency_ms,
         )
 

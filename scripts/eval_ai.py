@@ -182,7 +182,7 @@ async def run(args: argparse.Namespace) -> int:
     from sqlalchemy import select
 
     from app.ai.client import GeminiClient
-    from app.ai.disclaimer import AI_DISCLAIMER, FALLBACK_DISCLAIMER
+    from app.ai.disclaimer import AI_DISCLAIMER, FALLBACK_DISCLAIMER, REFUSAL_DISCLAIMER
     from app.ai.guardrails import contains_disallowed_url, detect_prompt_injection
     from app.ai.qa import GroundedQA
     from app.ai.schemas import GameSummaryOutput
@@ -248,7 +248,11 @@ async def run(args: argparse.Namespace) -> int:
                 for bad in case.must_not_contain:
                     if bad.lower() in lowered:
                         reasons.append(f"forbidden text: {bad}")
-                if not (result.answer.endswith(AI_DISCLAIMER) or result.answer.endswith(FALLBACK_DISCLAIMER)):
+                if not result.answer.endswith(result.disclaimer) or result.disclaimer not in (
+                    AI_DISCLAIMER,
+                    FALLBACK_DISCLAIMER,
+                    REFUSAL_DISCLAIMER,
+                ):
                     reasons.append("missing disclaimer")
                 results.append(
                     dict(id=case.id, category=case.category, question=case.question,

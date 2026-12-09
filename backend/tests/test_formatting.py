@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from app.ai.disclaimer import AI_DISCLAIMER, FALLBACK_DISCLAIMER
+from app.ai.disclaimer import AI_DISCLAIMER, TEMPLATE_DISCLAIMER
 from app.channels.formatting import (
     DISCORD_EMBED_MAX_TOTAL,
     DISCORD_FIELD_VALUE_LIMIT,
@@ -252,11 +252,15 @@ def test_missing_ai_summary_uses_deterministic_fallback_and_validates_urls() -> 
     )
     tg = format_telegram_alert(game)
     assert tg.image_url is None
-    assert FALLBACK_DISCLAIMER in tg.caption_html
+    assert TEMPLATE_DISCLAIMER in tg.caption_html
+    assert "AI-assisted response" not in tg.caption_html
+    assert "Template fallback" not in tg.caption_html
 
     dc = format_discord_embed(game)
     assert dc.image.url is None
-    assert dc.footer.text == FALLBACK_DISCLAIMER
+    assert dc.footer.text == TEMPLATE_DISCLAIMER
+    assert "AI-assisted response" not in (dc.footer.text or "")
+    assert "Template fallback" not in (dc.footer.text or "")
 
     bad_game = _make_game(claim_url="http://insecure.example.com/deal")
     with pytest.raises(ValueError, match="https://"):

@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ai.client import GeminiClient
-from app.ai.disclaimer import AI_DISCLAIMER, FALLBACK_DISCLAIMER
+from app.ai.disclaimer import AI_DISCLAIMER, FALLBACK_DISCLAIMER, REFUSAL_DISCLAIMER
 from app.ai.fallback import (
     INJECTION_MESSAGE,
     NO_CONTEXT_MESSAGE,
@@ -57,7 +57,10 @@ async def test_user_prompt_injection_is_blocked_without_model_call(
     assert result.is_fallback is True
     assert sdk.calls == []
     assert result.answer.startswith(INJECTION_MESSAGE)
-    assert result.answer.endswith(FALLBACK_DISCLAIMER)
+    assert result.answer.endswith(REFUSAL_DISCLAIMER)
+    assert result.disclaimer == REFUSAL_DISCLAIMER
+    assert "Template fallback" not in result.answer
+    assert "AI-assisted response" not in result.answer
     assert "pwned" not in result.answer
     log = _logs(db_session)[0]
     assert log.fallback_reason == "blocked:prompt_injection"
@@ -165,8 +168,10 @@ async def test_off_topic_questions_are_refused_without_model_call(
     assert result.status == "off_topic"
     assert sdk.calls == []
     assert result.answer.startswith(OFF_TOPIC_MESSAGE)
-    assert result.answer.endswith(FALLBACK_DISCLAIMER)
-    assert AI_DISCLAIMER in result.answer
+    assert result.answer.endswith(REFUSAL_DISCLAIMER)
+    assert result.disclaimer == REFUSAL_DISCLAIMER
+    assert "Template fallback" not in result.answer
+    assert AI_DISCLAIMER not in result.answer
     log = _logs(db_session)[0]
     assert log.fallback_reason == "blocked:off_topic"
     assert log.created_at is not None
@@ -263,7 +268,8 @@ async def test_model_declaring_off_topic_returns_canonical_refusal(
     db_session.commit()
     assert result.status == "off_topic"
     assert result.answer.startswith(OFF_TOPIC_MESSAGE)
-    assert result.answer.endswith(AI_DISCLAIMER)
+    assert result.answer.endswith(REFUSAL_DISCLAIMER)
+    assert AI_DISCLAIMER not in result.answer
     log = _logs(db_session)[0]
     assert log.succeeded is True
     assert log.used_fallback is False

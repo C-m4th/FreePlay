@@ -17,7 +17,12 @@ from urllib.parse import urlsplit
 import discord
 from pydantic import BaseModel
 
-from app.ai.disclaimer import AI_DISCLAIMER, FALLBACK_DISCLAIMER, disclaimer_for
+from app.ai.disclaimer import (
+    AI_DISCLAIMER,
+    FALLBACK_DISCLAIMER,
+    REFUSAL_DISCLAIMER,
+    disclaimer_for,
+)
 from app.ai.fallback import build_fallback_summary, format_end_date, store_display_name
 from app.ai.guardrails import filter_urls, normalize_text
 from app.models.game import Game
@@ -315,7 +320,7 @@ def format_telegram_latest(games: Sequence[Game]) -> str:
 
 def _strip_trailing_disclaimer(text: str, disclaimer: str) -> str:
     body = (text or "").rstrip()
-    for suffix in (disclaimer, FALLBACK_DISCLAIMER, AI_DISCLAIMER):
+    for suffix in (disclaimer, FALLBACK_DISCLAIMER, AI_DISCLAIMER, REFUSAL_DISCLAIMER):
         if suffix and body.endswith(suffix):
             body = body[: -len(suffix)].rstrip()
             break
