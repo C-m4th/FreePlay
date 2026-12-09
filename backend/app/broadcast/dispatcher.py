@@ -10,6 +10,8 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.ai.client import GeminiClient
+from app.ai.summarizer import GameSummarizer
 from app.channels.base import (
     Channel,
     ChannelError,
@@ -84,6 +86,8 @@ class BroadcastSweepReport(BaseModel):
     actor: str
     enabled_channels: list[str] = Field(default_factory=list)
     games_considered: int = 0
+    enriched_count: int = 0
+    enrichment_error: str | None = None
     sent_count: int = 0
     failed_count: int = 0
     abandoned_count: int = 0
@@ -102,6 +106,7 @@ class BroadcastDispatcher:
         session_factory: sessionmaker[Session],
         settings: Settings,
         *,
+        gemini_client: GeminiClient | None = None,
         admin_alerts: AdminAlertNotifier | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         rng: Callable[[], float] = random.random,
@@ -110,6 +115,7 @@ class BroadcastDispatcher:
         self._channel_manager = channel_manager
         self._session_factory = session_factory
         self._settings = settings
+        self._gemini_client = gemini_client
         self._admin_alerts = admin_alerts
         self._sleep = sleep
         self._rng = rng
@@ -170,6 +176,7 @@ class BroadcastDispatcher:
         limit: int | None | object = _UNSET,
         pacing_seconds: float | None = None,
         retry_abandoned: bool = False,
+        gemini_client: GeminiClient | None = None,
     ) -> BroadcastSweepReport:
         """Fan out pending active games across enabled channels under a concurrency lock."""
         async with self._lock:
@@ -240,6 +247,24 @@ class BroadcastDispatcher:
                 )
                 pending_game_ids = [game.id for game in pending_games]
 
+            enriched_count = 0
+            enrichment_error: str | None = None
+            active_gemini = gemini_client or self._gemini_client
+            if pending_game_ids and active_gemini is not None:
+                try:
+                    summarizer = GameSummarizer(self._settings, client=active_gemini)
+                    enriched_count, enrichment_error = await summarizer.enrich_game_ids(
+                        self._session_factory,
+                        pending_game_ids,
+                        timeout_seconds=self._settings.broadcast_enrich_timeout_seconds,
+                    )
+                except Exception as exc:  # noqa: BLE001 - AI faults must never block dispatch
+                    enrichment_error = sanitize_error_message(exc, self._settings)
+                    logger.warning(
+                        "Pre-broadcast AI enrichment failed (%s); falling back to templates.",
+                        enrichment_error,
+                    )
+
             outcomes: list[ChannelDeliveryOutcome] = []
             attempted_previous_game = False
 
@@ -277,6 +302,8 @@ class BroadcastDispatcher:
                 actor=actor,
                 enabled_channels=selected_names,
                 games_considered=len(pending_game_ids),
+                enriched_count=enriched_count,
+                enrichment_error=enrichment_error,
                 sent_count=sent_count,
                 failed_count=failed_count,
                 abandoned_count=abandoned_count,

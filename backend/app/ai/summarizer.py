@@ -1,10 +1,13 @@
 """Gemini-backed game summarizer with strict JSON validation and deterministic fallback."""
 
+import asyncio
+import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.ai import errors as ai_errors
 from app.ai.client import FALLBACK_MODEL_NAME, GeminiClient
@@ -20,7 +23,10 @@ from app.ai.prompts import (
 from app.ai.schemas import GameSummaryOutput, parse_strict_json
 from app.ai.telemetry import log_ai_call
 from app.core.config import Settings
+from app.core.logging import sanitize_error_message
 from app.models.game import Game
+
+logger = logging.getLogger("freeplay.ai.summarizer")
 
 TASK_TYPE = "summarize"
 _RETRYABLE_JSON_ERRORS = frozenset({ai_errors.INVALID_JSON, ai_errors.SCHEMA_VALIDATION})
@@ -179,3 +185,91 @@ class GameSummarizer:
         if games:
             session.commit()
         return len(games)
+
+    async def enrich_game_ids(
+        self,
+        session_factory: sessionmaker[Session],
+        game_ids: Sequence[int],
+        *,
+        timeout_seconds: float | None = None,
+    ) -> tuple[int, str | None]:
+        """Enrich only the specified active games within a bounded timeout.
+
+        Already-enriched non-fallback games are skipped (0 Gemini calls). Active
+        429 cooldown or missing configuration returns immediately without waiting.
+        """
+        ordered_ids = list(dict.fromkeys(int(gid) for gid in game_ids))
+        if not ordered_ids or not self._client.is_configured or self._client.is_in_cooldown:
+            return 0, None
+
+        with session_factory() as session:
+            rows = list(
+                session.scalars(
+                    select(Game).where(Game.id.in_(ordered_ids), Game.status == "active")
+                ).all()
+            )
+            by_id = {row.id: row for row in rows}
+
+        target_ids = [
+            gid
+            for gid in ordered_ids
+            if (game := by_id.get(gid)) is not None
+            and not (game.ai_summary and game.ai_summary.strip() and not game.ai_is_fallback)
+        ]
+        if not target_ids:
+            return 0, None
+
+        loop = asyncio.get_running_loop()
+        deadline = (
+            loop.time() + float(timeout_seconds) if timeout_seconds is not None else None
+        )
+        enriched = 0
+        last_error: str | None = None
+
+        for gid in target_ids:
+            if self._client.is_in_cooldown:
+                last_error = f"cooldown_active:{self._client.cooldown_kind}"
+                break
+            remaining: float | None = None
+            if deadline is not None:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    last_error = "enrichment_timeout"
+                    break
+
+            with session_factory() as session:
+                try:
+                    game = session.get(Game, gid)
+                    if game is None or game.status != "active":
+                        continue
+                    coro = self.enrich_game(session, game)
+                    result = (
+                        await asyncio.wait_for(coro, timeout=remaining)
+                        if remaining is not None
+                        else await coro
+                    )
+                    session.commit()
+                except TimeoutError:
+                    session.rollback()
+                    last_error = "enrichment_timeout"
+                    logger.warning(
+                        "Pre-broadcast AI enrichment timed out for game %d; using template.",
+                        gid,
+                    )
+                    break
+                except Exception as exc:  # noqa: BLE001 - broadcast never blocks on AI faults
+                    session.rollback()
+                    last_error = sanitize_error_message(exc, self._settings)
+                    logger.warning(
+                        "Pre-broadcast AI enrichment failed for game %d (%s); using template.",
+                        gid,
+                        last_error,
+                    )
+                    break
+
+                if not result.is_fallback:
+                    enriched += 1
+                elif result.fallback_reason and last_error is None:
+                    last_error = result.fallback_reason
+
+        return enriched, last_error

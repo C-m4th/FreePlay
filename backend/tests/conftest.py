@@ -28,6 +28,7 @@ def test_settings(tmp_path: Path, admin_password_hash: str) -> Settings:
     """Provide isolated per-test configuration with AI key omitted by default."""
     db_file = tmp_path / "test_freeplay.db"
     return Settings(
+        _env_file=None,
         app_name="FreePlay-Test",
         app_env="testing",
         log_level="INFO",

@@ -73,6 +73,7 @@ def create_app(
         active_channel_manager,
         session_factory,
         active_settings,
+        gemini_client=gemini_client,
         admin_alerts=admin_alerts,
     )
 

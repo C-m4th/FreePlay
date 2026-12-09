@@ -74,6 +74,14 @@ def main() -> int:
                 "FROM audit_logs ORDER BY id DESC LIMIT ?"
             ),
         ),
+        (
+            "AI_CALL_LOGS",
+            (
+                "SELECT id, game_id, task_type, model_name, ROUND(latency_ms, 1), "
+                "succeeded, used_fallback, fallback_reason, created_at "
+                "FROM ai_call_logs ORDER BY id DESC LIMIT ?"
+            ),
+        ),
     )
 
     uri = f"file:{db_path.as_posix()}?mode=ro"

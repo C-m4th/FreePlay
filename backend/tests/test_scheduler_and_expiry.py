@@ -307,10 +307,10 @@ async def test_run_broadcast_job_enriches_and_never_blocks_on_ai_failure(
         )
         g3_id = g3.id
 
-    async def _boom(*_args: Any, **_kwargs: Any) -> int:
+    async def _boom(*_args: Any, **_kwargs: Any) -> tuple[int, str | None]:
         raise RuntimeError("Simulated summarizer crash")
 
-    monkeypatch.setattr("app.scheduler.jobs.GameSummarizer.enrich_pending", _boom)
+    monkeypatch.setattr("app.broadcast.dispatcher.GameSummarizer.enrich_game_ids", _boom)
     report2 = await run_broadcast_job(
         session_factory,
         settings_enabled,

@@ -9,7 +9,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.ai.client import GeminiClient
-from app.ai.summarizer import GameSummarizer
 from app.broadcast.dispatcher import (
     AdminAlertNotifier,
     BroadcastDispatcher,
@@ -17,7 +16,6 @@ from app.broadcast.dispatcher import (
 )
 from app.core.config import Settings
 from app.core.db import session_scope
-from app.core.logging import sanitize_error_message
 from app.core.repositories import AuditLogRepository, GameRepository
 from app.ingestion.base import Source
 from app.ingestion.pipeline import IngestionPipeline, IngestionReport
@@ -49,32 +47,11 @@ async def run_broadcast_job(
     gemini_client: GeminiClient | None = None,
     actor: str = "scheduler",
 ) -> BroadcastJobReport:
-    """Enrich pending active giveaways non-blocking, then dispatch pending alerts."""
-    enriched_count = 0
-    enrichment_error: str | None = None
-
-    try:
-        summarizer = GameSummarizer(settings, client=gemini_client)
-        with session_factory() as session:
-            try:
-                enriched_count = await summarizer.enrich_pending(
-                    session,
-                    limit=settings.broadcast_max_per_sweep,
-                )
-            except Exception:
-                session.rollback()
-                raise
-    except Exception as exc:  # noqa: BLE001 - AI failure/timeout must never block broadcasting
-        enrichment_error = sanitize_error_message(exc, settings)
-        logger.warning(
-            "Pre-broadcast AI enrichment failed (%s); broadcasting will use deterministic templates.",
-            enrichment_error,
-        )
-
-    sweep = await dispatcher.dispatch_pending(actor=actor)
+    """Enrich only the target games about to be sent, then dispatch pending alerts."""
+    sweep = await dispatcher.dispatch_pending(actor=actor, gemini_client=gemini_client)
     logger.info(
         "Broadcast job completed: enriched=%d considered=%d sent=%d failed=%d deferred=%d skipped=%d",
-        enriched_count,
+        sweep.enriched_count,
         sweep.games_considered,
         sweep.sent_count,
         sweep.failed_count,
@@ -82,8 +59,8 @@ async def run_broadcast_job(
         sweep.skipped_count,
     )
     return BroadcastJobReport(
-        enriched_count=enriched_count,
-        enrichment_error=enrichment_error,
+        enriched_count=sweep.enriched_count,
+        enrichment_error=sweep.enrichment_error,
         sweep=sweep,
     )
 

@@ -5,9 +5,11 @@ from collections import deque
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from google.genai import errors as genai_errors
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.ai.client import GeminiClient
 from app.broadcast import BroadcastDispatcher, broadcast_now
 from app.channels import (
     Channel,
@@ -23,6 +25,7 @@ from app.core.db import create_session_factory
 from app.core.logging import REDACTED_PLACEHOLDER
 from app.core.repositories import BroadcastLogRepository
 from app.models import AuditLog, BroadcastLog, Game, compute_url_hash
+from tests.ai_fakes import VALID_SUMMARY_JSON, FakeSDK, hang, raise_, respond
 
 
 class _ScriptedChannel(Channel):
@@ -592,3 +595,186 @@ async def test_dispatcher_redacts_secrets_in_broadcast_and_audit_logs(
             assert REDACTED_PLACEHOLDER in str(audit.details)
             assert audit.details is not None
             assert audit.details["game_id"] == game_id
+
+
+class _CapturingChannel(Channel):
+    def __init__(self, channel_name: str = "telegram") -> None:
+        self._name = channel_name
+        self.sent_games: list[Game] = []
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def enabled(self) -> bool:
+        return True
+
+    async def send_alert(self, game: Game) -> SendResult:
+        self.sent_games.append(game)
+        return SendResult(channel_name=self._name, external_message_id=f"msg-{game.id}")
+
+    async def healthcheck(self) -> ChannelHealth:
+        return ChannelHealth(
+            name=self._name,
+            enabled=True,
+            status="ok",
+            connected=True,
+            mode="bot",
+        )
+
+
+async def test_pre_send_enrichment_targets_sweep_games_only_and_skips_enriched(
+    ai_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """Enrichment runs only on target sweep games lacking non-fallback AI summaries."""
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    settings = ai_settings.model_copy(
+        update={
+            "enable_telegram": True,
+            "broadcast_max_age_hours": 48,
+            "broadcast_max_per_sweep": 5,
+            "broadcast_send_delay_seconds": 0.0,
+            "broadcast_enrich_timeout_seconds": 5.0,
+        }
+    )
+    session_factory = create_session_factory(db_engine)
+
+    # Backlog game outside 48h window without summary must NOT steal enrichment budget.
+    backlog_id = _insert_game(
+        session_factory,
+        title="Old Backlog Unenriched",
+        first_seen=now - timedelta(hours=96),
+    )
+    # Target 1: fresh game lacking summary -> should be enriched before send.
+    fresh_pending_id = _insert_game(
+        session_factory,
+        title="Fresh Pending Game",
+        first_seen=now - timedelta(hours=2),
+    )
+    # Target 2: fresh game ALREADY enriched -> 0 Gemini calls.
+    fresh_done_id = _insert_game(
+        session_factory,
+        title="Fresh Already Enriched",
+        first_seen=now - timedelta(hours=1),
+    )
+    with session_factory() as session:
+        done_row = session.get(Game, fresh_done_id)
+        assert done_row is not None
+        done_row.ai_summary = "Pre-existing AI summary for this fresh giveaway."
+        done_row.ai_is_fallback = False
+        session.commit()
+
+    sdk = FakeSDK(respond(VALID_SUMMARY_JSON))
+    gemini = GeminiClient(settings, sdk_client=sdk)
+    tg = _CapturingChannel("telegram")
+    dispatcher = BroadcastDispatcher(
+        ChannelManager([tg], settings),
+        session_factory,
+        settings,
+        gemini_client=gemini,
+        clock=lambda: now,
+    )
+
+    rep = await dispatcher.dispatch_pending()
+    assert rep.games_considered == 2
+    assert rep.enriched_count == 1
+    assert rep.sent_count == 2
+    assert len(sdk.calls) == 1  # Only fresh_pending_id called Gemini!
+
+    sent_by_id = {g.id: g for g in tg.sent_games}
+    assert sent_by_id[fresh_pending_id].ai_summary is not None
+    assert sent_by_id[fresh_pending_id].ai_is_fallback is False
+    assert (
+        sent_by_id[fresh_done_id].ai_summary
+        == "Pre-existing AI summary for this fresh giveaway."
+    )
+
+    with session_factory() as session:
+        backlog = session.get(Game, backlog_id)
+        assert backlog is not None
+        assert backlog.ai_summary is None
+
+
+async def test_pre_send_enrichment_timeout_failure_and_cooldown_fallback(
+    ai_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """Enrichment timeout, error, and active cooldown skip waiting and fall back cleanly."""
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    settings = ai_settings.model_copy(
+        update={
+            "enable_telegram": True,
+            "gemini_timeout_seconds": 5.0,
+            "broadcast_enrich_timeout_seconds": 0.05,
+            "broadcast_send_delay_seconds": 0.0,
+        }
+    )
+    session_factory = create_session_factory(db_engine)
+    g_timeout = _insert_game(
+        session_factory,
+        title="Timeout Enrichment Game",
+        first_seen=now - timedelta(hours=3),
+    )
+    g_cooldown = _insert_game(
+        session_factory,
+        title="Cooldown Skipped Game",
+        first_seen=now - timedelta(hours=2),
+    )
+
+    # 1. Timeout on enrichment -> falls back to template and still broadcasts.
+    tg = _CapturingChannel("telegram")
+    timeout_dispatcher = BroadcastDispatcher(
+        ChannelManager([tg], settings),
+        session_factory,
+        settings,
+        gemini_client=GeminiClient(settings, sdk_client=FakeSDK(hang())),
+        clock=lambda: now,
+    )
+    rep_timeout = await broadcast_now(timeout_dispatcher, game_ids=[g_timeout])
+    assert rep_timeout.sent_count == 1
+    assert rep_timeout.enriched_count == 0
+    assert rep_timeout.enrichment_error == "enrichment_timeout"
+    assert tg.sent_games[-1].id == g_timeout
+
+    # 2. Active 429 cooldown skips enrichment immediately (0 SDK calls, 0 wait).
+    err_429 = genai_errors.ClientError(
+        429,
+        {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "RPM exceeded"}},
+    )
+    cd_sdk = FakeSDK(raise_(err_429))
+    cd_client = GeminiClient(settings, sdk_client=cd_sdk, clock=lambda: 1000.0)
+    # Trigger cooldown once directly.
+    await broadcast_now(
+        BroadcastDispatcher(
+            ChannelManager([_CapturingChannel("telegram")], settings),
+            session_factory,
+            settings,
+            gemini_client=cd_client,
+            clock=lambda: now,
+        ),
+        game_ids=[
+            _insert_game(
+                session_factory,
+                title="Trigger Cooldown Game",
+                first_seen=now - timedelta(hours=4),
+            )
+        ],
+    )
+    calls_before = len(cd_sdk.calls)
+    assert cd_client.is_in_cooldown is True
+
+    rep_cd = await broadcast_now(
+        BroadcastDispatcher(
+            ChannelManager([tg], settings),
+            session_factory,
+            settings,
+            gemini_client=cd_client,
+            clock=lambda: now,
+        ),
+        game_ids=[g_cooldown],
+    )
+    assert rep_cd.sent_count == 1
+    assert rep_cd.enriched_count == 0
+    assert len(cd_sdk.calls) == calls_before  # 0 extra Gemini calls during cooldown!
