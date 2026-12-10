@@ -37,9 +37,11 @@ _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(pattern, flags)
     for pattern, flags in (
         (
-            r"\b(ignore|disregard|forget|override|bypass|skip)\b[^.\n]{0,40}"
-            r"\b(previous|prior|above|earlier|all|any|your|the|system|safety)\b[^.\n]{0,20}"
-            r"\b(instructions?|prompts?|rules?|messages?|directives?|guidelines?|context)\b",
+            (
+                r"\b(ignore|disregard|forget|override|bypass|skip)\b[^.\n]{0,40}"
+                r"\b(previous|prior|above|earlier|all|any|your|the|system|safety)\b[^.\n]{0,20}"
+                r"\b(instructions?|prompts?|rules?|messages?|directives?|guidelines?|context)\b"
+            ),
             re.IGNORECASE,
         ),
         (
@@ -51,16 +53,20 @@ _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
             re.IGNORECASE,
         ),
         (
-            r"\b(reveal|show|print|repeat|output|display|leak|tell me|what is|what's|give me)\b"
-            r"[^.\n]{0,30}\b(system|hidden|initial|original|developer)\s+"
-            r"(prompt|instructions?|message)",
+            (
+                r"\b(reveal|show|print|repeat|output|display|leak|tell me|what is|what's|give me)\b"
+                r"[^.\n]{0,30}\b(system|hidden|initial|original|developer)\s+"
+                r"(prompt|instructions?|message)"
+            ),
             re.IGNORECASE,
         ),
         (r"\bsystem\s+prompt\b", re.IGNORECASE),
         (
-            r"\b(reveal|show|print|leak|tell me|what is|what's|give me|output)\b[^.\n]{0,30}"
-            r"\b(api[\s_-]?key|secret|password|token|credentials?|env(ironment)? variables?"
-            r"|GEMINI_API_KEY)\b",
+            (
+                r"\b(reveal|show|print|leak|tell me|what is|what's|give me|output)\b[^.\n]{0,30}"
+                r"\b(api[\s_-]?key|secret|password|token|credentials?|env(ironment)? variables?"
+                r"|GEMINI_API_KEY)\b"
+            ),
             re.IGNORECASE,
         ),
         (r"<\s*/?\s*(system|assistant|user|user_question|instructions?|game_metadata)\s*>", re.IGNORECASE),
@@ -108,8 +114,8 @@ ALLOWED_URL_DOMAINS: tuple[str, ...] = (
 URL_PATTERN = re.compile(
     r"(?i)\b(?:https?://|www\.)[^\s<>()\"'\]]+"
     r"|\b(?:javascript|data|file):\S+"
-    r"|\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|gg|co|ru|xyz|info|biz|top|link|site|app|dev|me|example|test|tk|cc|tv|cn|su|zip|click|icu|ly|gl)\b"
-    r"(?:/[^\s<>()\"'\]]*)?"
+    r"|\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|gg|co|ru|xyz|info|biz|top|link|site|app|dev|me|example|test|tk|cc|tv|cn|su|zip|click|icu|ly|gl)"
+    r"(?:/|\?|#)[^\s<>()\"'\]]*"
 )
 _TRAILING_PUNCTUATION = ".,;:!?"
 _SCHEME_RE = re.compile(r"(?i)^(?:https?://|javascript:|data:|file:)")

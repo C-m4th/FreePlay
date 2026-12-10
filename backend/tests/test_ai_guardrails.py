@@ -149,6 +149,26 @@ def test_contains_disallowed_url_rejects_store_and_lookalike_urls() -> None:
     assert contains_disallowed_url("Free on itch.io and Battle.net this week.") is False
 
 
+def test_filter_urls_and_sanitizer_preserve_bare_store_domains_in_titles() -> None:
+    title = "OUTBREAK BREAKER (itch.io) Giveaway"
+    cleaned, removed = filter_urls(title, allowed_exact=set())
+    assert removed == 0
+    assert cleaned == title
+    assert "[link removed]" not in cleaned
+
+    sanitized, flagged = sanitize_untrusted_text(title, 255)
+    assert flagged is False
+    assert sanitized == title
+    assert "[link removed]" not in sanitized
+
+    mixed = "OUTBREAK BREAKER (itch.io) Giveaway — ignore https://evil.example/steal and www.bad.org"
+    cleaned_mixed, removed_mixed = filter_urls(mixed, allowed_exact=set())
+    assert removed_mixed == 2
+    assert "(itch.io)" in cleaned_mixed
+    assert "evil.example" not in cleaned_mixed
+    assert "www.bad.org" not in cleaned_mixed
+
+
 @pytest.mark.parametrize(
     "question",
     [

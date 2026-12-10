@@ -334,3 +334,33 @@ def test_qa_reply_formatting_filters_urls_escapes_mentions_and_keeps_disclaimer(
     assert "@\u200beveryone" in dc_reply
     assert dc_reply.count(AI_DISCLAIMER) == 1
     assert dc_reply.endswith(AI_DISCLAIMER)
+
+
+def test_bare_domain_in_title_like_itch_io_is_preserved_in_alerts_and_latest() -> None:
+    """Bare store domains such as '(itch.io)' in titles must not become [link removed]."""
+    game = _make_game(
+        title="OUTBREAK BREAKER (itch.io) Giveaway",
+        normalized_title="outbreak breaker itch io giveaway",
+        store="itch",
+        source="rss",
+        source_attribution="GamerPower (https://www.gamerpower.com)",
+        claim_url="https://www.gamerpower.com/open/outbreak-breaker",
+        ai_summary=None,
+    )
+
+    tg = format_telegram_alert(game)
+    assert "OUTBREAK BREAKER (itch.io) Giveaway" in tg.caption_html
+    assert "OUTBREAK BREAKER (itch.io) Giveaway" in tg.text_html
+    assert "[link removed]" not in tg.caption_html
+
+    tg_latest = format_telegram_latest([game])
+    assert "OUTBREAK BREAKER (itch.io) Giveaway" in tg_latest
+    assert "[link removed]" not in tg_latest
+
+    dc = format_discord_embed(game)
+    assert dc.title == "OUTBREAK BREAKER (itch.io) Giveaway"
+    assert "[link removed]" not in str(dc.to_dict())
+
+    dc_latest = format_discord_latest([game])
+    assert "OUTBREAK BREAKER (itch.io) Giveaway" in (dc_latest.fields[0].name or "")
+    assert "[link removed]" not in str(dc_latest.to_dict())
