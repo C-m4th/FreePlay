@@ -35,6 +35,7 @@ from app.models.game import Game
 
 GAMERPOWER_ATTRIBUTION_URL = "https://www.gamerpower.com"
 LATEST_MAX_GAMES = 5
+TELEGRAM_LIST_DEFAULT_MAX_ITEMS = 6
 
 # Official platform character limits with conservative safety headroom.
 TELEGRAM_CAPTION_MAX_VISIBLE = 1000  # Telegram Bot API limit: 1024
@@ -283,12 +284,21 @@ def format_telegram_alert(game: Game) -> TelegramAlertPayload:
     )
 
 
+def telegram_showing_note(total: int, shown: int, store_slug: str | None) -> str | None:
+    """Return the Telegram 'Showing X of Y active ...' line when more giveaways exist."""
+    if total <= shown:
+        return None
+    if store_slug:
+        return f"Showing {shown} of {total} active {store_display_name(store_slug)} giveaways."
+    return f"Showing {shown} of {total} active free PC game giveaways."
+
+
 def _render_telegram_game_list(
     games: Sequence[Game],
     *,
     total: int | None = None,
     store_slug: str | None = None,
-    max_items: int = LATEST_MAX_GAMES,
+    max_items: int = TELEGRAM_LIST_DEFAULT_MAX_ITEMS,
 ) -> str:
     """Shared Telegram HTML game-list renderer used by /latest, store commands, and DM catalog Q&A."""
     selected = list(games)[:max_items]
@@ -301,7 +311,7 @@ def _render_telegram_game_list(
         return "No active free PC game giveaways are listed right now. Please check back later."
 
     header = f"<b>{escape_telegram_html(catalog_header(resolved_total, store_slug))}</b>"
-    more = catalog_more_line(resolved_total, len(selected), store_slug)
+    more = telegram_showing_note(resolved_total, len(selected), store_slug)
 
     def _build_entries(snippet_cap: int) -> str:
         blocks: list[str] = []
@@ -351,13 +361,14 @@ def format_telegram_latest(
     *,
     total: int | None = None,
     store_slug: str | None = None,
+    max_items: int = TELEGRAM_LIST_DEFAULT_MAX_ITEMS,
 ) -> str:
     """Format active giveaways for Telegram `/latest` and store commands within 4096 visible chars."""
     return _render_telegram_game_list(
         games,
         total=total,
         store_slug=store_slug,
-        max_items=LATEST_MAX_GAMES,
+        max_items=max_items,
     )
 
 
@@ -631,13 +642,14 @@ def format_telegram_catalog_reply(
     total: int,
     *,
     store_slug: str | None,
+    max_items: int = TELEGRAM_LIST_DEFAULT_MAX_ITEMS,
 ) -> str:
     """Format a deterministic catalog listing for Telegram HTML without calling Gemini."""
     return _render_telegram_game_list(
         games,
         total=total,
         store_slug=store_slug,
-        max_items=LATEST_MAX_GAMES,
+        max_items=max_items,
     )
 
 

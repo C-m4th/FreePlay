@@ -14,6 +14,7 @@ from app.channels.formatting import (
     GAMERPOWER_ATTRIBUTION_URL,
     LATEST_MAX_GAMES,
     TELEGRAM_CAPTION_MAX_VISIBLE,
+    TELEGRAM_LIST_DEFAULT_MAX_ITEMS,
     TELEGRAM_MESSAGE_MAX_VISIBLE,
     format_discord_catalog_reply,
     format_discord_embed,
@@ -274,8 +275,8 @@ def test_missing_ai_summary_uses_deterministic_fallback_and_validates_urls() -> 
         format_discord_embed(bad_game)
 
 
-def test_latest_formatting_caps_to_five_games_and_respects_limits() -> None:
-    """/latest caps 8 active games to 5 on both platforms and handles empty catalog cleanly."""
+def test_latest_formatting_caps_to_six_telegram_and_five_discord() -> None:
+    """Telegram /latest defaults to 6 (with showing note) while Discord keeps 5."""
     games = [
         _make_game(
             id=idx,
@@ -291,10 +292,11 @@ def test_latest_formatting_caps_to_five_games_and_respects_limits() -> None:
 
     tg_latest = format_telegram_latest(games)
     assert telegram_visible_length(tg_latest) <= TELEGRAM_MESSAGE_MAX_VISIBLE
-    for idx in range(1, LATEST_MAX_GAMES + 1):
+    for idx in range(1, TELEGRAM_LIST_DEFAULT_MAX_ITEMS + 1):
         assert f"Giveaway Number {idx}" in tg_latest
-    for idx in range(LATEST_MAX_GAMES + 1, 9):
+    for idx in range(TELEGRAM_LIST_DEFAULT_MAX_ITEMS + 1, 9):
         assert f"Giveaway Number {idx}" not in tg_latest
+    assert "Showing 6 of 8 active free PC game giveaways." in tg_latest
     assert AI_DISCLAIMER in tg_latest
     assert GAMERPOWER_ATTRIBUTION_URL in tg_latest
 
@@ -446,13 +448,17 @@ def test_catalog_reply_formatters_cap_at_five_and_use_template_footer() -> None:
 
     tg_reply = format_telegram_catalog_reply(steam_games, 7, store_slug="steam")
     assert "7 active Steam giveaways" in tg_reply
-    assert "...and 2 more, use /latest steam" in tg_reply
-    assert "Steam Quest 5" in tg_reply
-    assert "Steam Quest 6" not in tg_reply
+    assert "Showing 6 of 7 active Steam giveaways." in tg_reply
+    assert "Steam Quest 6" in tg_reply
+    assert "Steam Quest 7" not in tg_reply
     assert GAMERPOWER_ATTRIBUTION_URL in tg_reply
     assert TEMPLATE_DISCLAIMER in tg_reply
     assert AI_DISCLAIMER not in tg_reply
     assert telegram_visible_length(tg_reply) <= TELEGRAM_MESSAGE_MAX_VISIBLE
+
+    tg_three = format_telegram_catalog_reply(steam_games[:3], 3, store_slug="steam")
+    assert "Showing " not in tg_three
+    assert "Steam Quest 3" in tg_three
 
     dc_reply = format_discord_catalog_reply(steam_games, 7, store_slug="steam")
     assert "7 active Steam giveaways" in dc_reply

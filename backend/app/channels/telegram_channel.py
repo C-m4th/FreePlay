@@ -48,7 +48,6 @@ from app.channels.base import (
     SendResult,
 )
 from app.channels.formatting import (
-    LATEST_MAX_GAMES,
     escape_telegram_html,
     format_telegram_alert,
     format_telegram_latest,
@@ -465,11 +464,12 @@ class TelegramChannel(Channel):
             if channel_ref
             else ""
         )
+        list_cap = self._settings.telegram_list_max_items
         reply = (
             "<b>Welcome to FreePlay!</b>\n\n"
             f"{channel_line}"
             "Available commands:\n"
-            "• /latest [store] — Show up to 5 active free PC games\n"
+            f"• /latest [store] — Show up to {list_cap} active free PC games\n"
             "• /steam — Show active Steam free giveaways\n"
             "• /epicgames — Show active Epic Games Store giveaways\n"
             "• /gog — Show active GOG free giveaways\n"
@@ -495,9 +495,10 @@ class TelegramChannel(Channel):
         message = update.effective_message
         if message is None:
             return
+        list_cap = self._settings.telegram_list_max_items
         reply = (
             "<b>FreePlay Bot Help</b>\n\n"
-            "/latest [store] — List up to 5 active free PC game giveaways\n"
+            f"/latest [store] — List up to {list_cap} active free PC game giveaways\n"
             "/steam — List active Steam free giveaways\n"
             "/epicgames — List active Epic Games Store giveaways\n"
             "/gog — List active GOG free giveaways\n"
@@ -593,17 +594,19 @@ class TelegramChannel(Channel):
         store_slug: str | None,
     ) -> None:
         """Query active games for an optional store slug and send a shared formatted list."""
+        list_cap = self._settings.telegram_list_max_items
         with session_scope(self._session_factory) as session:
             games, total = GameRepository.list_games(
                 session,
                 store=store_slug,
                 active_only=True,
-                limit=LATEST_MAX_GAMES,
+                limit=list_cap,
             )
             rendered = format_telegram_latest(
                 games,
                 total=total,
                 store_slug=store_slug,
+                max_items=list_cap,
             )
         await self._safe_reply(
             message,

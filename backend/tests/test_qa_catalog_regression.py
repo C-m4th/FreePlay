@@ -210,7 +210,7 @@ async def test_30_game_regression_catalog_consistency_and_feedback(
         await tg.handle_dm_question(up, ctx)
         tg_reply = up.effective_message.replies[0]["text"]
         assert "7 active Steam giveaways" in tg_reply
-        assert "...and 2 more, use /latest steam" in tg_reply
+        assert "Showing 6 of 7 active Steam giveaways." in tg_reply
         assert telegram_visible_length(tg_reply) <= 4000
         tg_steam_answers.add(tg_reply)
 
@@ -253,7 +253,7 @@ async def test_30_game_regression_catalog_consistency_and_feedback(
         await tg.handle_dm_question(up, ctx)
         tg_reply = up.effective_message.replies[0]["text"]
         assert "30 active free PC game giveaways" in tg_reply
-        assert "...and 25 more, use /latest" in tg_reply
+        assert "Showing 6 of 30 active free PC game giveaways." in tg_reply
 
     # 5. Feedback phrases ("Those are wrong", etc.) reply politely without AI calls or off_topic.
     for phrase in ("Those are wrong", "wrong", "incorrect", "that's not right", "thanks"):

@@ -359,15 +359,16 @@ async def test_telegram_commands_subscribe_privacy_and_latest_zero_ai(
         assert rows[0].chat_id == "555001"
         assert rows[0].preferences == {"stores": ["epic", "steam"]}
 
-    # /latest returns max 5 games and makes 0 Gemini SDK calls.
+    # /latest returns max 6 games by default and makes 0 Gemini SDK calls.
     latest_up = _make_update()
     await channel.handle_latest(latest_up, ctx)
     latest_text = latest_up.effective_message.replies[0]["text"]
     assert telegram_visible_length(latest_text) <= 4000
     assert len(fake_sdk.calls) == 0
-    for idx in range(8, 3, -1):
+    for idx in range(8, 2, -1):
         assert f"Telegram Game {idx}" in latest_text
-    assert "Telegram Game 1" not in latest_text
+    assert "Telegram Game 2" not in latest_text
+    assert "Showing 6 of 8 active free PC game giveaways." in latest_text
 
     # /unsubscribe deletes row immediately.
     unsub_up = _make_update(chat_id=555001)
@@ -622,7 +623,7 @@ async def test_telegram_dm_catalog_queries_filter_store_and_skip_ai(
         await channel.handle_dm_question(up, ctx)
         reply = up.effective_message.replies[0]["text"]
         assert "7 active Steam giveaways" in reply
-        assert "...and 2 more, use /latest steam" in reply
+        assert "Showing 6 of 7 active Steam giveaways." in reply
         assert TEMPLATE_DISCLAIMER in reply and AI_DISCLAIMER not in reply
         assert telegram_visible_length(reply) <= 4000
         steam_outputs.append(reply)
@@ -632,6 +633,7 @@ async def test_telegram_dm_catalog_queries_filter_store_and_skip_ai(
     await channel.handle_dm_question(up_epic, ctx)
     epic_reply = up_epic.effective_message.replies[0]["text"]
     assert "2 active Epic Games Store giveaways" in epic_reply
+    assert "Showing " not in epic_reply
     assert "Epic Horizon 1" in epic_reply and "Epic Horizon 2" in epic_reply
 
     up_gog = _make_update(chat_id=777002, text="Gog free")
@@ -642,7 +644,7 @@ async def test_telegram_dm_catalog_queries_filter_store_and_skip_ai(
     await channel.handle_dm_question(up_all, ctx)
     all_reply = up_all.effective_message.replies[0]["text"]
     assert "9 active free PC game giveaways" in all_reply
-    assert "...and 4 more, use /latest" in all_reply
+    assert "Showing 6 of 9 active free PC game giveaways." in all_reply
 
     assert len(fake_sdk.calls) == 0
 
@@ -847,3 +849,35 @@ async def test_telegram_menus_and_set_my_commands_startup_isolation(
     assert "\n" not in warnings[0].getMessage()
     await channel.stop()
     await ch2.stop()
+
+
+async def test_telegram_list_size_configurable_cap_and_showing_note(
+    ai_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """TELEGRAM_LIST_MAX_ITEMS defaults to 6, supports custom caps, and omits Showing on <= cap."""
+    session_factory = create_session_factory(db_engine)
+    with session_factory() as session:
+        for i in range(1, 9):
+            make_game(
+                session,
+                source_id=f"cap-{i}",
+                title=f"Cap Game {i}",
+                normalized_title=f"cap game {i}",
+                store="steam",
+                claim_url=f"https://www.gamerpower.com/open/cap-{i}",
+            )
+
+    custom_ch = TelegramChannel(
+        _tg_settings(ai_settings).model_copy(update={"telegram_list_max_items": 2}),
+        session_factory=session_factory,
+    )
+    up = _make_update(chat_id=777020)
+    await custom_ch.handle_steam(up, SimpleNamespace(args=[]))
+    reply = up.effective_message.replies[0]["text"]
+    assert "Showing 2 of 8 active Steam giveaways." in reply
+    assert reply.count("Claim Now") == 2
+
+    up_help = _make_update(chat_id=777020)
+    await custom_ch.handle_help(up_help, SimpleNamespace(args=[]))
+    assert "up to 2 active free PC game giveaways" in up_help.effective_message.replies[0]["text"]
