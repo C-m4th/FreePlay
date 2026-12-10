@@ -1,7 +1,7 @@
 """GroundedQA: guardrails, injection (user + description), off-topic, not-in-metadata, failures."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from google.genai import errors as genai_errors
@@ -502,3 +502,112 @@ async def test_qa_metadata_and_fallback_format_end_date_human_readable(
         db_session, question="When does Zi end?", game_id=game.id
     )
     assert "December 14, 2026 23:59 UTC" in fb.answer
+
+
+async def test_catalog_index_covers_all_active_games_and_selects_relevant_details(
+    ai_settings: Settings, db_session: Session
+) -> None:
+    """Catalog Q&A passes a compact index of all active games plus top-8 relevant full records."""
+    base_time = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    target = make_game(
+        db_session,
+        source_id="old-epic-1",
+        title="Strange Antiquities (Epic Games) Giveaway",
+        normalized_title="strange antiquities epic games giveaway",
+        store="epic",
+        claim_url="https://www.gamerpower.com/open/strange-antiquities",
+        end_date=datetime(2026, 12, 10, 23, 59, tzinfo=UTC),
+        worth="$17.99",
+    )
+    target.first_seen = base_time
+    for i in range(1, 25):
+        extra = make_second_game(
+            db_session,
+            source_id=f"fill-{i}",
+            title=f"Filler Game {i}",
+            normalized_title=f"filler game {i}",
+            store="steam",
+            claim_url=f"https://www.gamerpower.com/open/filler-{i}",
+        )
+        extra.first_seen = base_time + timedelta(hours=i)
+    db_session.commit()
+
+    qa, sdk = _qa(
+        ai_settings,
+        respond(
+            _answer_json(
+                "answered",
+                "Strange Antiquities ends on December 10, 2026 23:59 UTC.",
+                ["end_date", "title"],
+            )
+        ),
+    )
+    result = await qa.answer(db_session, question="When does Strange Antiquities end?")
+    assert result.status == "answered"
+    assert "December 10, 2026 23:59 UTC" in result.answer
+
+    prompt = sdk.calls[0]["contents"]
+    idx_raw = prompt.split("<active_catalog_index>")[1].split("</active_catalog_index>")[0]
+    meta_raw = prompt.split("<game_metadata>")[1].split("</game_metadata>")[0]
+    index_items = json.loads(idx_raw)
+    detail_items = json.loads(meta_raw)
+    assert len(index_items) == 25
+    assert any("Strange Antiquities" in item["title"] for item in index_items)
+    assert len(detail_items) == GroundedQA.RELEVANT_DETAIL_LIMIT
+    assert any("Strange Antiquities" in item["title"] for item in detail_items)
+
+
+async def test_count_postcheck_rejects_mismatched_counts_and_allows_specs_and_exact_counts(
+    ai_settings: Settings, db_session: Session
+) -> None:
+    """Model answers claiming a wrong store/total count fall back; specs, dates, and exact counts pass."""
+    for i in range(1, 4):
+        make_second_game(
+            db_session,
+            source_id=f"epic-{i}",
+            title=f"Epic Quest {i}",
+            normalized_title=f"epic quest {i}",
+            store="epic",
+            claim_url=f"https://www.gamerpower.com/open/epic-quest-{i}",
+            min_specs="8 GB RAM" if i == 1 else None,
+        )
+    for i in range(1, 3):
+        make_second_game(
+            db_session,
+            source_id=f"steam-{i}",
+            title=f"Steam Title {i}",
+            normalized_title=f"steam title {i}",
+            store="steam",
+            claim_url=f"https://www.gamerpower.com/open/steam-title-{i}",
+        )
+    db_session.commit()
+
+    qa_bad, _sdk_bad = _qa(
+        ai_settings,
+        respond(
+            _answer_json(
+                "answered",
+                "There are only two free games available on Epic right now.",
+                ["store", "title"],
+            )
+        ),
+    )
+    bad_res = await qa_bad.answer(db_session, question="Tell me about Epic Quest 1 specs")
+    db_session.commit()
+    assert bad_res.is_fallback is True
+    assert bad_res.fallback_reason == "ungrounded_answer: mismatched_count"
+
+    qa_ok, _sdk_ok = _qa(
+        ai_settings,
+        respond(
+            _answer_json(
+                "answered",
+                "Epic Quest 1 is among 3 Epic Games Store giveaways, needs 8 GB RAM, and ends December 14, 2026 23:59 UTC.",
+                ["min_specs", "store"],
+            )
+        ),
+    )
+    ok_res = await qa_ok.answer(db_session, question="Does Epic Quest 1 list RAM specs?")
+    assert ok_res.status == "answered"
+    assert ok_res.is_fallback is False
+    assert "8 GB RAM" in ok_res.answer

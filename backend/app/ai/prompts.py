@@ -27,15 +27,20 @@ SUMMARY_SYSTEM_INSTRUCTION = (
 )
 
 QA_SYSTEM_INSTRUCTION = (
-    "You answer questions about the free PC game giveaways listed in <game_metadata>. "
+    "You answer questions about the free PC game giveaways listed in "
+    "<active_catalog_index> (compact list of every active giveaway) and "
+    "<game_metadata> (full details for the most relevant giveaways). "
     + _COMMON_RULES
-    + " Never output any URL except the exact claim_url given in the metadata. "
-    "Set status to 'answered' only if the answer is fully supported by the metadata, and list "
-    "the metadata field names you used in cited_fields. "
+    + " Never output any URL except the exact claim_url given in <game_metadata>. "
+    "Never claim a list is complete. Avoid words like 'only', 'both', or numeric counts "
+    "(such as 'two' or '3') unless that exact count comes directly from "
+    "<active_catalog_index>. "
+    "Set status to 'answered' only if the answer is fully supported by the provided context, "
+    "and list the metadata field names you used in cited_fields. "
     "Set status to 'not_in_metadata' if the requested information is not present in the "
-    "metadata; reply \"I don't have that information; please check the official store page.\" "
+    "context; reply \"I don't have that information; please check the official store page.\" "
     "and do not guess. "
-    "Set status to 'off_topic' if the question is not about the listed free PC game giveaways. "
+    "Set status to 'off_topic' if the question is not about free PC game giveaways or PC stores. "
     "When mentioning expiry dates, format them exactly as given in the metadata "
     "(for example, 'December 14, 2026 23:59 UTC')."
 )
@@ -77,8 +82,36 @@ def build_summary_prompt(metadata: dict[str, Any]) -> str:
     )
 
 
-def build_qa_prompt(question: str, metadata_list: list[dict[str, Any]]) -> str:
+def build_compact_game_index(games: list[Game]) -> list[dict[str, Any]]:
+    """Build a compact index of all active games (id, title, store, worth, end_date)."""
+    index: list[dict[str, Any]] = []
+    for game in games:
+        title, _flag = sanitize_untrusted_text(game.title or "", 255)
+        index.append(
+            {
+                "id": game.id,
+                "title": title,
+                "store": game.store,
+                "worth": game.worth,
+                "end_date": format_end_date(game.end_date),
+            }
+        )
+    return index
+
+
+def build_qa_prompt(
+    question: str,
+    metadata_list: list[dict[str, Any]],
+    *,
+    catalog_index: list[dict[str, Any]] | None = None,
+) -> str:
     """Prompt asking a grounded question about one or more giveaways."""
+    if catalog_index is not None:
+        return (
+            f"<active_catalog_index>{_dump(catalog_index)}</active_catalog_index>\n"
+            f"<game_metadata>{_dump(metadata_list)}</game_metadata>\n"
+            f"<user_question>{question}</user_question>"
+        )
     return (
         f"<game_metadata>{_dump(metadata_list)}</game_metadata>\n"
         f"<user_question>{question}</user_question>"

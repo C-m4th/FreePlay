@@ -221,6 +221,17 @@ class GameRepository:
         return items, total
 
     @staticmethod
+    def list_all_active(session: Session, *, limit: int = 200) -> list[Game]:
+        """Return all active games newest-first (bounded) for compact AI catalog indexing."""
+        stmt = (
+            select(Game)
+            .where(Game.status == "active")
+            .order_by(Game.first_seen.desc(), Game.id.desc())
+            .limit(limit)
+        )
+        return list(session.scalars(stmt).all())
+
+    @staticmethod
     def expire_ended_games(
         session: Session,
         *,
