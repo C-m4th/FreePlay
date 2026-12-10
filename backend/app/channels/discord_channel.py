@@ -11,6 +11,7 @@ import discord
 from discord import app_commands
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.ai.catalog_intent import detect_catalog_intent
 from app.ai.client import GeminiClient
 from app.ai.qa import GroundedQA
 from app.channels.base import (
@@ -24,6 +25,7 @@ from app.channels.base import (
 )
 from app.channels.formatting import (
     LATEST_MAX_GAMES,
+    format_discord_catalog_reply,
     format_discord_embed,
     format_discord_latest,
     format_discord_qa_reply,
@@ -386,6 +388,25 @@ class DiscordChannel(Channel):
         if (quick_reply := match_friendly_greeting(question) or match_vague_catalog_query(question)):
             await interaction.followup.send(
                 content=quick_reply,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+
+        if (catalog_intent := detect_catalog_intent(question)) is not None:
+            with session_scope(self._session_factory) as session:
+                games, total = GameRepository.list_games(
+                    session,
+                    store=catalog_intent.store_slug,
+                    active_only=True,
+                    limit=LATEST_MAX_GAMES,
+                )
+                rendered_catalog = format_discord_catalog_reply(
+                    games,
+                    total,
+                    store_slug=catalog_intent.store_slug,
+                )
+            await interaction.followup.send(
+                content=rendered_catalog,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             return

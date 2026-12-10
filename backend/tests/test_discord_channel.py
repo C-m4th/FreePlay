@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import Engine, select
 
 from app.ai.client import GeminiClient
-from app.ai.disclaimer import AI_DISCLAIMER, REFUSAL_DISCLAIMER
+from app.ai.disclaimer import AI_DISCLAIMER, REFUSAL_DISCLAIMER, TEMPLATE_DISCLAIMER
 from app.channels import (
     ChannelPermanentError,
     ChannelRateLimitError,
@@ -21,7 +21,11 @@ from app.channels import (
     DiscordChannel,
 )
 from app.channels.discord_channel import _FreePlayDiscordClient
-from app.channels.formatting import DISCORD_EMBED_MAX_TOTAL, GAMERPOWER_ATTRIBUTION_URL
+from app.channels.formatting import (
+    DISCORD_EMBED_MAX_TOTAL,
+    DISCORD_MESSAGE_MAX_CHARS,
+    GAMERPOWER_ATTRIBUTION_URL,
+)
 from app.core.config import Settings
 from app.core.db import create_session_factory
 from app.core.logging import REDACTED_PLACEHOLDER, setup_logging
@@ -489,5 +493,51 @@ async def test_discord_ask_greetings_and_vague_catalog_queries_skip_ai(
         await channel.handle_ask(ix, vague)
         assert ix.events == ["defer", "followup.send"]
         assert "/latest" in ix.followup_messages[0]["content"]
+
+    assert len(fake_sdk.calls) == 0
+
+
+async def test_discord_ask_catalog_queries_filter_store_and_skip_ai(
+    ai_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """Discord /ask answers store and full-catalog queries from DB with 0 Gemini calls."""
+    session_factory = create_session_factory(db_engine)
+    with session_factory() as session:
+        for i in range(1, 7):
+            make_game(
+                session,
+                source_id=f"ds-{i}",
+                title=f"Discord Steam {i}",
+                normalized_title=f"discord steam {i}",
+                store="steam",
+                claim_url=f"https://www.gamerpower.com/open/dc-steam-{i}",
+            )
+
+    fake_sdk = FakeSDK(respond('{"status":"answered","answer":"unused","cited_fields":["title"]}'))
+    channel = DiscordChannel(
+        _dc_settings(ai_settings),
+        session_factory=session_factory,
+        gemini_client=GeminiClient(ai_settings, sdk_client=fake_sdk),
+        rate_limiter=SlidingWindowRateLimiter(max_requests=20, window_seconds=60.0),
+    )
+
+    ix_steam = _FakeInteraction(user_id=999002)
+    await channel.handle_ask(ix_steam, "Free steam games")
+    content = ix_steam.followup_messages[0]["content"]
+    assert "6 active Steam giveaways" in content
+    assert "...and 1 more, use /latest steam" in content
+    assert TEMPLATE_DISCLAIMER in content and AI_DISCLAIMER not in content
+    assert len(content) <= DISCORD_MESSAGE_MAX_CHARS
+
+    ix_gog = _FakeInteraction(user_id=999002)
+    await channel.handle_ask(ix_gog, "Gog games")
+    gog_content = ix_gog.followup_messages[0]["content"]
+    assert "There are currently no active GOG giveaways in FreePlay." in gog_content
+    assert TEMPLATE_DISCLAIMER in gog_content and AI_DISCLAIMER not in gog_content
+
+    ix_new = _FakeInteraction(user_id=999002)
+    await channel.handle_ask(ix_new, "what's new")
+    assert "6 active free PC game giveaways" in ix_new.followup_messages[0]["content"]
 
     assert len(fake_sdk.calls) == 0

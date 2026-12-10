@@ -7,6 +7,11 @@ from typing import Any, Literal
 from sqlalchemy.orm import Session
 
 from app.ai import errors as ai_errors
+from app.ai.catalog_intent import (
+    CATALOG_LIST_LIMIT,
+    build_plain_catalog_reply,
+    detect_catalog_intent,
+)
 from app.ai.client import FALLBACK_MODEL_NAME, GeminiClient
 from app.ai.disclaimer import disclaimer_for, inject_disclaimer
 from app.ai.errors import AIError
@@ -152,6 +157,46 @@ class GroundedQA:
                 model_name=GUARDRAIL_MODEL_NAME,
                 succeeded=False,
                 game_ids=[game_id] if game_id is not None else [],
+            )
+
+        if (catalog_intent := detect_catalog_intent(q, game_scoped=game_id is not None)) is not None:
+            catalog_games, total = GameRepository.list_games(
+                session,
+                store=catalog_intent.store_slug,
+                active_only=True,
+                limit=CATALOG_LIST_LIMIT,
+            )
+            if total == 0:
+                text = (
+                    NO_CONTEXT_MESSAGE
+                    if catalog_intent.store_slug is None
+                    else build_plain_catalog_reply([], 0, store_slug=catalog_intent.store_slug)
+                )
+                return self._finish(
+                    session,
+                    started=started,
+                    text=text,
+                    status="not_in_metadata",
+                    is_fallback=True,
+                    reason="catalog:empty",
+                    model_name="catalog-db",
+                    succeeded=False,
+                    game_ids=[],
+                )
+            return self._finish(
+                session,
+                started=started,
+                text=build_plain_catalog_reply(
+                    catalog_games,
+                    total,
+                    store_slug=catalog_intent.store_slug,
+                ),
+                status="answered",
+                is_fallback=True,
+                reason="catalog:db_filter",
+                model_name="catalog-db",
+                succeeded=True,
+                game_ids=[g.id for g in catalog_games],
             )
 
         if game_id is not None:

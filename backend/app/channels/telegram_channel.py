@@ -32,6 +32,7 @@ from telegram.ext import (
     filters,
 )
 
+from app.ai.catalog_intent import detect_catalog_intent
 from app.ai.client import GeminiClient
 from app.ai.guardrails import filter_urls
 from app.ai.qa import GroundedQA
@@ -48,6 +49,7 @@ from app.channels.formatting import (
     LATEST_MAX_GAMES,
     escape_telegram_html,
     format_telegram_alert,
+    format_telegram_catalog_reply,
     format_telegram_latest,
     format_telegram_qa_reply,
     match_friendly_greeting,
@@ -602,6 +604,27 @@ class TelegramChannel(Channel):
             await self._safe_reply(
                 message,
                 quick_reply,
+                link_preview_options=_HTML_LINK_PREVIEW_DISABLED,
+            )
+            return
+
+        if (catalog_intent := detect_catalog_intent(question)) is not None:
+            with session_scope(self._session_factory) as session:
+                games, total = GameRepository.list_games(
+                    session,
+                    store=catalog_intent.store_slug,
+                    active_only=True,
+                    limit=LATEST_MAX_GAMES,
+                )
+                rendered_catalog = format_telegram_catalog_reply(
+                    games,
+                    total,
+                    store_slug=catalog_intent.store_slug,
+                )
+            await self._safe_reply(
+                message,
+                rendered_catalog,
+                parse_mode=ParseMode.HTML,
                 link_preview_options=_HTML_LINK_PREVIEW_DISABLED,
             )
             return

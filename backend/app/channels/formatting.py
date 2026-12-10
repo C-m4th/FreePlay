@@ -17,10 +17,16 @@ from urllib.parse import urlsplit
 import discord
 from pydantic import BaseModel
 
+from app.ai.catalog_intent import (
+    catalog_header,
+    catalog_more_line,
+    catalog_zero_match_message,
+)
 from app.ai.disclaimer import (
     AI_DISCLAIMER,
     FALLBACK_DISCLAIMER,
     REFUSAL_DISCLAIMER,
+    TEMPLATE_DISCLAIMER,
     disclaimer_for,
 )
 from app.ai.fallback import build_fallback_summary, format_end_date, store_display_name
@@ -584,3 +590,112 @@ def match_vague_catalog_query(text: str | None) -> str | None:
             "right now, or ask a specific question about a game, store, worth, or end date."
         )
     return None
+
+
+def format_telegram_catalog_reply(
+    games: Sequence[Game],
+    total: int,
+    *,
+    store_slug: str | None,
+) -> str:
+    """Format a deterministic catalog listing for Telegram HTML without calling Gemini."""
+    footer = f"<i>{escape_telegram_html(TEMPLATE_DISCLAIMER)}</i>"
+    if total <= 0 or not games:
+        empty_msg = escape_telegram_html(catalog_zero_match_message(store_slug))
+        return f"{empty_msg}\n\n{footer}"
+
+    selected = list(games)[:LATEST_MAX_GAMES]
+    header = f"<b>{escape_telegram_html(catalog_header(total, store_slug))}</b>"
+    more = catalog_more_line(total, len(selected), store_slug)
+
+    def _build(snippet_cap: int) -> str:
+        blocks: list[str] = []
+        for idx, game in enumerate(selected, start=1):
+            title, summary, _tags, _platform, expiry, worth, store_name, _fb, _disc = (
+                _resolve_card_fields(game)
+            )
+            short_title = escape_telegram_html(_truncate_plain(title, 90))
+            worth_note = f" ({escape_telegram_html(worth)})" if worth else ""
+            lines = [
+                f"<b>{idx}. {short_title}</b> — {escape_telegram_html(store_name)}{worth_note}",
+                f"Ends: {escape_telegram_html(_truncate_plain(expiry, 50))}",
+            ]
+            if snippet_cap > 0 and summary:
+                lines.append(escape_telegram_html(_truncate_plain(summary, snippet_cap)))
+            if is_safe_https_url(game.claim_url):
+                safe_claim = escape_telegram_html(game.claim_url.strip())
+                lines.append(
+                    f'<a href="{safe_claim}">Claim Now</a> | {_telegram_source_line(game)}'
+                )
+            else:
+                lines.append(f"Claim link unavailable | {_telegram_source_line(game)}")
+            blocks.append("\n".join(lines))
+        parts = [header, "\n\n".join(blocks)]
+        if more:
+            parts.append(escape_telegram_html(more))
+        parts.append(footer)
+        return "\n\n".join(parts)
+
+    for cap in (120, 60, 0):
+        candidate = _build(cap)
+        if telegram_visible_length(candidate) <= TELEGRAM_MESSAGE_MAX_VISIBLE:
+            return candidate
+    fallback_body = _build(0)
+    overhead = telegram_visible_length(f"\n\n{footer}")
+    budget = max(0, TELEGRAM_MESSAGE_MAX_VISIBLE - overhead)
+    return f"{_truncate_plain(fallback_body, budget)}\n\n{footer}"
+
+
+def format_discord_catalog_reply(
+    games: Sequence[Game],
+    total: int,
+    *,
+    store_slug: str | None,
+) -> str:
+    """Format a deterministic catalog listing for Discord /ask within 1950 chars."""
+    if total <= 0 or not games:
+        return f"{catalog_zero_match_message(store_slug)}\n\n{TEMPLATE_DISCLAIMER}"
+
+    selected = list(games)[:LATEST_MAX_GAMES]
+    header = f"**{escape_discord_text(catalog_header(total, store_slug))}**"
+    more = catalog_more_line(total, len(selected), store_slug)
+
+    def _build_body(snippet_cap: int) -> str:
+        blocks: list[str] = []
+        for idx, game in enumerate(selected, start=1):
+            title, summary, _tags, _platform, expiry, worth, store_name, _fb, _disc = (
+                _resolve_card_fields(game)
+            )
+            short_title = escape_discord_text(_truncate_plain(title, 80))
+            worth_text = f" | Worth: {escape_discord_text(worth)}" if worth else ""
+            if is_safe_https_url(game.claim_url):
+                claim_line = (
+                    f"[Claim Now]({game.claim_url.strip()}) | "
+                    f"Source: {_discord_source_value(game)}"
+                )
+            else:
+                claim_line = f"Claim link unavailable | Source: {_discord_source_value(game)}"
+            lines = [
+                (
+                    f"**{idx}. {short_title}** — "
+                    f"**{escape_discord_text(store_name)}**{worth_text} — "
+                    f"Ends: {escape_discord_text(_truncate_plain(expiry, 50))}"
+                ),
+            ]
+            if snippet_cap > 0 and summary:
+                lines.append(_truncate_plain(escape_discord_text(summary), snippet_cap))
+            lines.append(claim_line)
+            blocks.append("\n".join(lines))
+        parts = [header, "\n\n".join(blocks)]
+        if more:
+            parts.append(escape_discord_text(more))
+        return "\n\n".join(parts)
+
+    for cap in (100, 40, 0):
+        body = _build_body(cap)
+        candidate = f"{body}\n\n{TEMPLATE_DISCLAIMER}"
+        if len(candidate) <= DISCORD_MESSAGE_MAX_CHARS:
+            return candidate
+    budget = max(0, DISCORD_MESSAGE_MAX_CHARS - len(TEMPLATE_DISCLAIMER) - 2)
+    clipped = _truncate_plain(_build_body(0), budget)
+    return f"{clipped}\n\n{TEMPLATE_DISCLAIMER}" if clipped else TEMPLATE_DISCLAIMER

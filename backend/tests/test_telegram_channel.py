@@ -12,7 +12,7 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TimedOut
 
 from app.ai.client import GeminiClient
-from app.ai.disclaimer import AI_DISCLAIMER, REFUSAL_DISCLAIMER
+from app.ai.disclaimer import AI_DISCLAIMER, REFUSAL_DISCLAIMER, TEMPLATE_DISCLAIMER
 from app.channels import (
     ChannelPermanentError,
     ChannelRateLimitError,
@@ -561,5 +561,71 @@ async def test_telegram_dm_greetings_and_vague_catalog_queries_skip_ai(
         up = _make_update(chat_id=777001, text=vague)
         await channel.handle_dm_question(up, ctx)
         assert "/latest" in up.effective_message.replies[0]["text"]
+
+    assert len(fake_sdk.calls) == 0
+
+
+async def test_telegram_dm_catalog_queries_filter_store_and_skip_ai(
+    ai_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """DM catalog queries filter DB deterministically with 0 Gemini calls and TEMPLATE_DISCLAIMER."""
+    session_factory = create_session_factory(db_engine)
+    with session_factory() as session:
+        for i in range(1, 8):
+            make_game(
+                session,
+                source_id=f"st-{i}",
+                title=f"Steam Breeze {i}",
+                normalized_title=f"steam breeze {i}",
+                store="steam",
+                claim_url=f"https://www.gamerpower.com/open/steam-breeze-{i}",
+            )
+        for i in range(1, 3):
+            make_game(
+                session,
+                source_id=f"ep-{i}",
+                title=f"Epic Horizon {i}",
+                normalized_title=f"epic horizon {i}",
+                store="epic",
+                claim_url=f"https://www.gamerpower.com/open/epic-horizon-{i}",
+            )
+
+    fake_sdk = FakeSDK(respond('{"status":"answered","answer":"unused","cited_fields":["title"]}'))
+    channel = TelegramChannel(
+        _tg_settings(ai_settings),
+        session_factory=session_factory,
+        gemini_client=GeminiClient(ai_settings, sdk_client=fake_sdk),
+        rate_limiter=SlidingWindowRateLimiter(max_requests=20, window_seconds=60.0),
+    )
+    ctx = SimpleNamespace(args=[])
+
+    steam_outputs: list[str] = []
+    for query in ("Steam", "Free steam", "Free steam games", "New steam games"):
+        up = _make_update(chat_id=777002, text=query)
+        await channel.handle_dm_question(up, ctx)
+        reply = up.effective_message.replies[0]["text"]
+        assert "7 active Steam giveaways" in reply
+        assert "...and 2 more, use /latest steam" in reply
+        assert TEMPLATE_DISCLAIMER in reply and AI_DISCLAIMER not in reply
+        assert telegram_visible_length(reply) <= 4000
+        steam_outputs.append(reply)
+    assert len(set(steam_outputs)) == 1
+
+    up_epic = _make_update(chat_id=777002, text="New epic games")
+    await channel.handle_dm_question(up_epic, ctx)
+    epic_reply = up_epic.effective_message.replies[0]["text"]
+    assert "2 active Epic Games Store giveaways" in epic_reply
+    assert "Epic Horizon 1" in epic_reply and "Epic Horizon 2" in epic_reply
+
+    up_gog = _make_update(chat_id=777002, text="Gog free")
+    await channel.handle_dm_question(up_gog, ctx)
+    assert "There are currently no active GOG giveaways in FreePlay." in up_gog.effective_message.replies[0]["text"]
+
+    up_all = _make_update(chat_id=777002, text="all games")
+    await channel.handle_dm_question(up_all, ctx)
+    all_reply = up_all.effective_message.replies[0]["text"]
+    assert "9 active free PC game giveaways" in all_reply
+    assert "...and 4 more, use /latest" in all_reply
 
     assert len(fake_sdk.calls) == 0
