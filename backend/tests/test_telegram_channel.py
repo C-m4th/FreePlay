@@ -629,3 +629,31 @@ async def test_telegram_dm_catalog_queries_filter_store_and_skip_ai(
     assert "...and 4 more, use /latest" in all_reply
 
     assert len(fake_sdk.calls) == 0
+
+
+async def test_telegram_dm_feedback_phrases_skip_ai_with_neutral_footer(
+    ai_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """Telegram DM handles user correction/thanks phrases politely with 0 AI calls & REFUSAL_DISCLAIMER."""
+    session_factory = create_session_factory(db_engine)
+    fake_sdk = FakeSDK(respond('{"status":"off_topic","answer":"unused","cited_fields":[]}'))
+    channel = TelegramChannel(
+        _tg_settings(ai_settings),
+        session_factory=session_factory,
+        gemini_client=GeminiClient(ai_settings, sdk_client=fake_sdk),
+        rate_limiter=SlidingWindowRateLimiter(max_requests=20, window_seconds=60.0),
+    )
+    ctx = SimpleNamespace(args=[])
+
+    for phrase in ("those are wrong", "wrong", "incorrect", "that's not right", "thanks"):
+        up = _make_update(chat_id=777003, text=phrase)
+        await channel.handle_dm_question(up, ctx)
+        reply = up.effective_message.replies[0]["text"]
+        assert "official store page" in reply
+        assert "/latest" in reply
+        assert REFUSAL_DISCLAIMER in reply
+        assert AI_DISCLAIMER not in reply
+        assert "looks off-topic" not in reply.lower()
+
+    assert len(fake_sdk.calls) == 0

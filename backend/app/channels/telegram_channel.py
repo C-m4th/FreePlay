@@ -34,7 +34,8 @@ from telegram.ext import (
 
 from app.ai.catalog_intent import detect_catalog_intent
 from app.ai.client import GeminiClient
-from app.ai.guardrails import filter_urls
+from app.ai.disclaimer import REFUSAL_DISCLAIMER
+from app.ai.guardrails import filter_urls, match_feedback_phrase
 from app.ai.qa import GroundedQA
 from app.channels.base import (
     Channel,
@@ -596,6 +597,19 @@ class TelegramChannel(Channel):
             await self._safe_reply(
                 message,
                 "You're asking questions too quickly. Please wait a minute and try again.",
+                link_preview_options=_HTML_LINK_PREVIEW_DISABLED,
+            )
+            return
+
+        if (feedback_reply := match_feedback_phrase(question)) is not None:
+            rendered_feedback = format_telegram_qa_reply(
+                feedback_reply,
+                disclaimer=REFUSAL_DISCLAIMER,
+            )
+            await self._safe_reply(
+                message,
+                rendered_feedback,
+                parse_mode=ParseMode.HTML,
                 link_preview_options=_HTML_LINK_PREVIEW_DISABLED,
             )
             return

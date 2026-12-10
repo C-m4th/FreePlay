@@ -541,3 +541,30 @@ async def test_discord_ask_catalog_queries_filter_store_and_skip_ai(
     assert "6 active free PC game giveaways" in ix_new.followup_messages[0]["content"]
 
     assert len(fake_sdk.calls) == 0
+
+
+async def test_discord_ask_feedback_phrases_skip_ai_with_neutral_footer(
+    ai_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """Discord /ask replies politely to feedback phrases with 0 AI calls & REFUSAL_DISCLAIMER."""
+    session_factory = create_session_factory(db_engine)
+    fake_sdk = FakeSDK(respond('{"status":"off_topic","answer":"unused","cited_fields":[]}'))
+    channel = DiscordChannel(
+        _dc_settings(ai_settings),
+        session_factory=session_factory,
+        gemini_client=GeminiClient(ai_settings, sdk_client=fake_sdk),
+        rate_limiter=SlidingWindowRateLimiter(max_requests=20, window_seconds=60.0),
+    )
+
+    for phrase in ("those are wrong", "wrong", "incorrect", "that's not right", "thanks"):
+        ix = _FakeInteraction(user_id=999003)
+        await channel.handle_ask(ix, phrase)
+        content = ix.followup_messages[0]["content"]
+        assert "official store page" in content
+        assert "/latest" in content
+        assert REFUSAL_DISCLAIMER in content
+        assert AI_DISCLAIMER not in content
+        assert "looks off-topic" not in content.lower()
+
+    assert len(fake_sdk.calls) == 0

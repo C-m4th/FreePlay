@@ -255,6 +255,67 @@ def has_store_or_platform_term(text: str) -> bool:
     return bool(_STORE_AND_PLATFORM_TERMS.search((text or "").lower()))
 
 
+_FEEDBACK_CORRECTION_PHRASES = frozenset(
+    {
+        "those are wrong",
+        "that is wrong",
+        "that's wrong",
+        "thats wrong",
+        "this is wrong",
+        "you are wrong",
+        "you're wrong",
+        "youre wrong",
+        "wrong",
+        "incorrect",
+        "that is incorrect",
+        "that's incorrect",
+        "thats incorrect",
+        "those are incorrect",
+        "that's not right",
+        "thats not right",
+        "that is not right",
+        "not right",
+        "not accurate",
+        "inaccurate",
+        "outdated",
+        "wrong answer",
+        "bad answer",
+    }
+)
+_FEEDBACK_THANKS_PHRASES = frozenset(
+    {
+        "thanks",
+        "thank you",
+        "thx",
+        "ty",
+        "tysm",
+        "thanks a lot",
+        "thank you so much",
+        "cheers",
+        "appreciate it",
+    }
+)
+
+
+def match_feedback_phrase(text: str | None) -> str | None:
+    """Return a friendly store-verification reply for short feedback or thanks phrases."""
+    cleaned = " ".join((text or "").replace("\u2019", "'").strip().lower().split())
+    cleaned = cleaned.rstrip("!?.,;: ")
+    if cleaned in _FEEDBACK_CORRECTION_PHRASES:
+        return (
+            "Thanks for the feedback — giveaway availability can change quickly. "
+            "Please verify final details on the official store page, or try /latest "
+            "to check the current list."
+        )
+    if cleaned in _FEEDBACK_THANKS_PHRASES:
+        return (
+            "You're welcome! Thanks for using FreePlay — please verify final details "
+            "on the official store page, try /latest for current giveaways, or use "
+            "/help to see all commands."
+        )
+    return None
+
+
 def classify_off_topic(question: str, context_titles: list[str], has_game: bool) -> bool:
     """Return True when the question is unrelated to the listed free PC game giveaways."""
     lowered = question.lower()

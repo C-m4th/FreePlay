@@ -31,6 +31,7 @@ from app.ai.guardrails import (
     detect_prompt_injection,
     filter_urls,
     has_store_or_platform_term,
+    match_feedback_phrase,
     normalize_text,
 )
 from app.ai.prompts import (
@@ -270,6 +271,7 @@ class GroundedQA:
         model_name: str,
         succeeded: bool,
         game_ids: list[int],
+        is_refusal: bool | None = None,
     ) -> ChatResult:
         latency_ms = (time.perf_counter() - started) * 1000.0
         log_ai_call(
@@ -282,14 +284,14 @@ class GroundedQA:
             fallback_reason=reason,
             game_id=game_ids[0] if len(game_ids) == 1 else None,
         )
-        is_refusal = status in ("blocked", "off_topic")
+        resolved_refusal = status in ("blocked", "off_topic") if is_refusal is None else is_refusal
         return ChatResult(
-            answer=inject_disclaimer(text, is_fallback=is_fallback, is_refusal=is_refusal),
+            answer=inject_disclaimer(text, is_fallback=is_fallback, is_refusal=resolved_refusal),
             status=status,
             is_fallback=is_fallback,
             fallback_reason=reason,
             game_ids=game_ids,
-            disclaimer=disclaimer_for(is_fallback, is_refusal=is_refusal),
+            disclaimer=disclaimer_for(is_fallback, is_refusal=resolved_refusal),
             latency_ms=latency_ms,
         )
 
@@ -351,6 +353,20 @@ class GroundedQA:
                 model_name=GUARDRAIL_MODEL_NAME,
                 succeeded=False,
                 game_ids=[game_id] if game_id is not None else [],
+            )
+
+        if (feedback_reply := match_feedback_phrase(q)) is not None:
+            return self._finish(
+                session,
+                started=started,
+                text=feedback_reply,
+                status="answered",
+                is_fallback=True,
+                is_refusal=True,
+                reason="feedback:acknowledged",
+                model_name=GUARDRAIL_MODEL_NAME,
+                succeeded=True,
+                game_ids=[],
             )
 
         if (catalog_intent := detect_catalog_intent(q, game_scoped=game_id is not None)) is not None:

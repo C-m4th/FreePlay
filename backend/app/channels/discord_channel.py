@@ -13,6 +13,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.ai.catalog_intent import detect_catalog_intent
 from app.ai.client import GeminiClient
+from app.ai.disclaimer import REFUSAL_DISCLAIMER
+from app.ai.guardrails import match_feedback_phrase
 from app.ai.qa import GroundedQA
 from app.channels.base import (
     Channel,
@@ -381,6 +383,17 @@ class DiscordChannel(Channel):
         if not self._rate_limiter.allow(f"discord:{user_id}"):
             await interaction.followup.send(
                 content="You're asking questions too quickly. Please wait a minute and try again.",
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+
+        if (feedback_reply := match_feedback_phrase(question)) is not None:
+            rendered_feedback = format_discord_qa_reply(
+                feedback_reply,
+                disclaimer=REFUSAL_DISCLAIMER,
+            )
+            await interaction.followup.send(
+                content=rendered_feedback,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             return

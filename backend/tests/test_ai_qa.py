@@ -629,3 +629,33 @@ async def test_false_model_off_topic_for_store_or_platform_query_is_rejected(
     assert res.status != "off_topic"
     assert res.is_fallback is True
     assert res.fallback_reason == "ungrounded_answer: false_off_topic"
+
+
+@pytest.mark.parametrize(
+    "utterance",
+    [
+        "those are wrong",
+        "Those are wrong!",
+        "wrong",
+        "incorrect",
+        "that's not right",
+        "thanks",
+    ],
+)
+async def test_feedback_phrases_return_friendly_neutral_reply_without_ai(
+    ai_settings: Settings, db_session: Session, utterance: str
+) -> None:
+    """Short feedback and thanks phrases return friendly neutral replies with 0 Gemini calls."""
+    qa, sdk = _qa(ai_settings, respond(_answer_json("off_topic", "off topic", [])))
+    res = await qa.answer(db_session, question=utterance)
+    db_session.commit()
+
+    assert sdk.calls == []
+    assert res.status == "answered"
+    assert "official store page" in res.answer
+    assert "/latest" in res.answer
+    assert res.disclaimer == REFUSAL_DISCLAIMER
+    assert res.answer.endswith(REFUSAL_DISCLAIMER)
+    assert AI_DISCLAIMER not in res.answer
+    log = _logs(db_session)[0]
+    assert log.fallback_reason == "feedback:acknowledged"

@@ -30,7 +30,7 @@ from app.ai.disclaimer import (
     disclaimer_for,
 )
 from app.ai.fallback import build_fallback_summary, format_end_date, store_display_name
-from app.ai.guardrails import filter_urls, normalize_text
+from app.ai.guardrails import filter_urls, match_feedback_phrase, normalize_text
 from app.models.game import Game
 
 GAMERPOWER_ATTRIBUTION_URL = "https://www.gamerpower.com"
@@ -574,10 +574,7 @@ def match_friendly_greeting(text: str | None) -> str | None:
             "or use /help to view all commands and /latest to see current deals."
         )
     if normalized in _THANKS_PHRASES:
-        return (
-            "You're welcome! Ask anytime about an active free PC game giveaway, "
-            "or use /help to see all commands."
-        )
+        return match_feedback_phrase(text)
     return None
 
 
