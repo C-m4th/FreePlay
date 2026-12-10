@@ -1,6 +1,9 @@
 """Official async Telegram Bot API channel (channel alerts, commands, grounded DM Q&A)."""
 
+import asyncio
 import logging
+import re
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any
 
@@ -30,6 +33,7 @@ from telegram.ext import (
 )
 
 from app.ai.client import GeminiClient
+from app.ai.guardrails import filter_urls
 from app.ai.qa import GroundedQA
 from app.channels.base import (
     Channel,
@@ -57,6 +61,7 @@ from app.models.game import Game
 logger = logging.getLogger("freeplay.channels.telegram")
 
 _HTML_LINK_PREVIEW_DISABLED = LinkPreviewOptions(is_disabled=True)
+_ANY_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 
 
 class TelegramChannel(Channel):
@@ -71,6 +76,8 @@ class TelegramChannel(Channel):
         rate_limiter: SlidingWindowRateLimiter | None = None,
         application: Any | None = None,
         bot: Any | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        reply_retry_delay_seconds: float = 0.5,
     ) -> None:
         self._settings = settings
         self._session_factory = session_factory or SessionLocal
@@ -80,6 +87,8 @@ class TelegramChannel(Channel):
         )
         self._application = application
         self._bot = bot
+        self._sleep = sleep
+        self._reply_retry_delay_seconds = max(0.0, float(reply_retry_delay_seconds))
         self._started = False
         self._consecutive_failures = 0
         self._last_error: str | None = None
@@ -105,12 +114,22 @@ class TelegramChannel(Channel):
         token = (self._settings.telegram_bot_token or "").strip()
         if not token:
             raise ChannelPermanentError(self.name, "TELEGRAM_BOT_TOKEN is not configured.")
-        app = Application.builder().token(token).build()
+        app = (
+            Application.builder()
+            .token(token)
+            .connect_timeout(self._settings.telegram_connect_timeout_seconds)
+            .read_timeout(self._settings.telegram_read_timeout_seconds)
+            .write_timeout(self._settings.telegram_write_timeout_seconds)
+            .get_updates_connect_timeout(self._settings.telegram_connect_timeout_seconds)
+            .get_updates_read_timeout(self._settings.telegram_read_timeout_seconds)
+            .get_updates_write_timeout(self._settings.telegram_write_timeout_seconds)
+            .build()
+        )
         self.register_handlers(app)
         return app
 
     def register_handlers(self, application: Any) -> None:
-        """Attach bot command and private-DM Q&A handlers to a PTB Application."""
+        """Attach bot command, private-DM Q&A, and error handlers to a PTB Application."""
         application.add_handler(CommandHandler("start", self.handle_start))
         application.add_handler(CommandHandler("help", self.handle_help))
         application.add_handler(CommandHandler("subscribe", self.handle_subscribe))
@@ -122,6 +141,65 @@ class TelegramChannel(Channel):
                 self.handle_dm_question,
             )
         )
+        application.add_error_handler(self.handle_error)
+
+    def _sanitize_log_reason(self, error: BaseException | str) -> str:
+        """Return a single-line, secret-redacted, URL-free diagnostic string."""
+        cleaned = sanitize_error_message(error, self._settings)
+        no_urls = _ANY_URL_RE.sub("[url]", cleaned)
+        stripped, _ = filter_urls(no_urls, allowed_exact=set())
+        return stripped
+
+    async def handle_error(
+        self,
+        _update: object,
+        context: ContextTypes.DEFAULT_TYPE,
+    ) -> None:
+        """Log one sanitized single-line warning without traceback, URLs, or tokens."""
+        err = getattr(context, "error", None)
+        err_type = type(err).__name__ if isinstance(err, BaseException) else "TelegramError"
+        reason = (
+            self._sanitize_log_reason(err)
+            if err is not None
+            else "Unknown Telegram update error"
+        )
+        logger.warning("Telegram handler error (%s): %s", err_type, reason)
+
+    async def _safe_reply(self, message: Any, text: str, **kwargs: Any) -> bool:
+        """Send a reply with one transient retry and never raise on reply timeouts/errors."""
+        for attempt in (1, 2):
+            try:
+                await message.reply_text(text, **kwargs)
+                return True
+            except (TimedOut, NetworkError, RetryAfter) as exc:
+                if attempt == 1:
+                    if isinstance(exc, RetryAfter):
+                        raw_retry = exc.retry_after
+                        seconds = (
+                            raw_retry.total_seconds()
+                            if isinstance(raw_retry, timedelta)
+                            else float(raw_retry)
+                        )
+                        delay = max(0.0, min(seconds, 2.0))
+                    else:
+                        delay = self._reply_retry_delay_seconds
+                    if delay > 0:
+                        await self._sleep(delay)
+                    continue
+                logger.warning(
+                    "Telegram reply failed after retry (%s): %s",
+                    type(exc).__name__,
+                    self._sanitize_log_reason(exc),
+                )
+                return False
+            except TelegramError as exc:
+                logger.warning(
+                    "Telegram reply failed (%s): %s",
+                    type(exc).__name__,
+                    self._sanitize_log_reason(exc),
+                )
+                return False
+        return False
 
     async def start(self) -> None:
         """Initialize and start non-blocking Telegram polling inside FastAPI lifespan."""
@@ -362,7 +440,8 @@ class TelegramChannel(Channel):
             "In a private chat, send any plain-text question about active giveaways "
             "and I will answer from verified store metadata."
         )
-        await message.reply_text(
+        await self._safe_reply(
+            message,
             reply,
             parse_mode=ParseMode.HTML,
             link_preview_options=_HTML_LINK_PREVIEW_DISABLED,
@@ -386,7 +465,8 @@ class TelegramChannel(Channel):
             "<b>Note:</b> Private DM questions are answered by grounded AI/fallback templates — "
             "always verify final specs and expiry on the official store page."
         )
-        await message.reply_text(
+        await self._safe_reply(
+            message,
             reply,
             parse_mode=ParseMode.HTML,
             link_preview_options=_HTML_LINK_PREVIEW_DISABLED,
@@ -425,7 +505,8 @@ class TelegramChannel(Channel):
             if channel_ref
             else " Use /latest anytime to browse active giveaways."
         )
-        await message.reply_text(
+        await self._safe_reply(
+            message,
             f"{escape_telegram_html(store_note)}\n"
             "Note: Direct DM push alerts are not enabled yet (planned future feature) — "
             "alerts are currently broadcast to the public channel."
@@ -458,7 +539,9 @@ class TelegramChannel(Channel):
             if removed
             else "You are not currently subscribed; no record exists for your chat ID."
         )
-        await message.reply_text(reply, link_preview_options=_HTML_LINK_PREVIEW_DISABLED)
+        await self._safe_reply(
+            message, reply, link_preview_options=_HTML_LINK_PREVIEW_DISABLED
+        )
 
     async def handle_latest(
         self,
@@ -481,7 +564,8 @@ class TelegramChannel(Channel):
             )
 
         rendered = format_telegram_latest(games)
-        await message.reply_text(
+        await self._safe_reply(
+            message,
             rendered,
             parse_mode=ParseMode.HTML,
             link_preview_options=_HTML_LINK_PREVIEW_DISABLED,
@@ -505,7 +589,8 @@ class TelegramChannel(Channel):
             return
 
         if not self._rate_limiter.allow(f"telegram:{chat.id}"):
-            await message.reply_text(
+            await self._safe_reply(
+                message,
                 "You're asking questions too quickly. Please wait a minute and try again.",
                 link_preview_options=_HTML_LINK_PREVIEW_DISABLED,
             )
@@ -525,7 +610,8 @@ class TelegramChannel(Channel):
             disclaimer=result.disclaimer,
             allowed_urls=allowed_urls,
         )
-        await message.reply_text(
+        await self._safe_reply(
+            message,
             rendered,
             parse_mode=ParseMode.HTML,
             link_preview_options=_HTML_LINK_PREVIEW_DISABLED,

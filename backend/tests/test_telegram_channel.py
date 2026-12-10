@@ -75,9 +75,13 @@ class _FakeApplication:
         self.updater = _FakeUpdater(self.events)
         self.running = False
         self.handlers: list[Any] = []
+        self.error_handlers: list[Any] = []
 
     def add_handler(self, handler: Any) -> None:
         self.handlers.append(handler)
+
+    def add_error_handler(self, handler: Any) -> None:
+        self.error_handlers.append(handler)
 
     async def initialize(self) -> None:
         self.events.append("app.initialize")
@@ -157,6 +161,7 @@ async def test_telegram_lifecycle_registers_handlers_and_stops_cleanly(
     channel = TelegramChannel(_tg_settings(test_settings), application=fake_app, bot=bot)
     channel.register_handlers(fake_app)
     assert len(fake_app.handlers) == 6
+    assert len(fake_app.error_handlers) == 1
 
     await channel.start()
     await channel.stop()
@@ -422,3 +427,112 @@ async def test_telegram_dm_qa_guardrails_rate_limit_and_fallback(
     with session_factory() as session:
         logs = list(session.scalars(select(AICallLog)).all())
         assert len(logs) == 3
+
+
+def test_telegram_build_application_applies_configured_timeouts(
+    test_settings: Settings,
+) -> None:
+    """_build_application sets explicit connect/read/write timeouts (default 15s and custom)."""
+    default_ch = TelegramChannel(_tg_settings(test_settings))
+    default_app = default_ch._build_application()
+    assert len(default_app.error_handlers) == 1
+    bot_timeout = default_app.bot.request._client_kwargs["timeout"]
+    assert (bot_timeout.connect, bot_timeout.read, bot_timeout.write) == (15.0, 15.0, 15.0)
+
+    custom_settings = _tg_settings(test_settings).model_copy(
+        update={
+            "telegram_connect_timeout_seconds": 12.0,
+            "telegram_read_timeout_seconds": 20.0,
+            "telegram_write_timeout_seconds": 25.0,
+        }
+    )
+    custom_app = TelegramChannel(custom_settings)._build_application()
+    custom_timeout = custom_app.bot.request._client_kwargs["timeout"]
+    assert (custom_timeout.connect, custom_timeout.read, custom_timeout.write) == (
+        12.0,
+        20.0,
+        25.0,
+    )
+    updates_timeout = custom_app.bot._request[1]._client_kwargs["timeout"]
+    assert (updates_timeout.connect, updates_timeout.read, updates_timeout.write) == (
+        12.0,
+        20.0,
+        25.0,
+    )
+
+
+async def test_telegram_error_handler_and_reply_timeout_retry_resilience(
+    test_settings: Settings,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Error handler logs 1 sanitized line (no URL/token/traceback); TimedOut retries once safely."""
+    settings = _tg_settings(test_settings)
+    setup_logging(settings)
+    token = settings.telegram_bot_token or ""
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    channel = TelegramChannel(settings, sleep=fake_sleep, reply_retry_delay_seconds=0.25)
+
+    # 1. Error handler logs ONE sanitized warning with no traceback, URLs, or bot token.
+    bad_ctx = SimpleNamespace(
+        error=NetworkError(
+            f"POST https://api.telegram.org/bot{token}/getUpdates failed\nTraceback line"
+        )
+    )
+    with caplog.at_level(logging.WARNING, logger="freeplay.channels.telegram"):
+        await channel.handle_error(None, bad_ctx)  # type: ignore[arg-type]
+
+    assert len(caplog.records) == 1
+    rec = caplog.records[0]
+    assert rec.exc_info is None
+    assert token not in rec.getMessage()
+    assert "https://" not in rec.getMessage()
+    assert "\n" not in rec.getMessage()
+
+    # 2. Fake TimedOut once -> retries once and delivers reply cleanly.
+    class _FlakyMessage:
+        def __init__(self, fail_times: int) -> None:
+            self.fail_times = fail_times
+            self.calls = 0
+            self.replies: list[dict[str, Any]] = []
+
+        async def reply_text(self, text: str, **kwargs: Any) -> None:
+            self.calls += 1
+            if self.calls <= self.fail_times:
+                raise TimedOut(
+                    f"Timed out calling https://api.telegram.org/bot{token}/sendMessage"
+                )
+            self.replies.append({"text": text, **kwargs})
+
+    flaky_msg = _FlakyMessage(fail_times=1)
+    flaky_update = SimpleNamespace(
+        effective_message=flaky_msg,
+        effective_chat=SimpleNamespace(id=555001, type="private"),
+    )
+    await channel.handle_start(flaky_update, SimpleNamespace(args=[]))  # type: ignore[arg-type]
+    assert flaky_msg.calls == 2
+    assert len(flaky_msg.replies) == 1
+    assert sleeps == [0.25]
+
+    # 3. Fake TimedOut twice -> never crashes handler, logs 1 sanitized line.
+    caplog.clear()
+    sleeps.clear()
+    always_timeout = _FlakyMessage(fail_times=5)
+    broken_update = SimpleNamespace(
+        effective_message=always_timeout,
+        effective_chat=SimpleNamespace(id=555001, type="private"),
+    )
+    with caplog.at_level(logging.WARNING, logger="freeplay.channels.telegram"):
+        await channel.handle_help(broken_update, SimpleNamespace(args=[]))  # type: ignore[arg-type]
+
+    assert always_timeout.calls == 2
+    assert always_timeout.replies == []
+    assert sleeps == [0.25]
+    assert len(caplog.records) == 1
+    fail_msg = caplog.records[0].getMessage()
+    assert token not in fail_msg
+    assert "https://" not in fail_msg
+    assert caplog.records[0].exc_info is None

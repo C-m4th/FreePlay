@@ -3,7 +3,7 @@
 > Updated by the agent at the end of every phase. Treat this file as the project's memory.
 
 ## Current status
-- Current phase: Phase 3 — Telegram + Discord + Dispatcher (**Step 8c items 1–3/5 complete; continuing items 4–5 before live re-test**)
+- Current phase: Phase 3 — Telegram + Discord + Dispatcher (**Step 8c items 1–4/5 complete; continuing item 5 before live re-test**)
 - Last completed gate: Phase 2 verified (`phase-2-done`, 227/227 offline tests passing, live `gemini-3.5-flash-lite` smoke test passed)
 - Last git tag: `phase-2-done`
 
@@ -54,7 +54,7 @@
   - `ab24709` `feat(ai): add 429 cooldown circuit-breaker for minute and daily quotas`
   - `1e7c384` `feat(ai): reuse stored non-fallback summaries and retry fallbacks after cooldown`
 ### Phase 3: Telegram + Discord + Dispatcher
-- **Status:** In progress — **Step 8c (Live-test fixes 3/5 complete; continuing 4–5 before live re-test & Step 9)**
+- **Status:** In progress — **Step 8c (Live-test fixes 4/5 complete; continuing item 5 before live re-test & Step 9)**
 - **Completed:**
   - **Step 1 (`6697b57`, `feat(config)`):** Added `DISCORD_GUILD_ID` (optional dev guild sync), broadcast flood-guard/retry-cap/pacing settings (`BROADCAST_INTERVAL_MINUTES`, `BROADCAST_MAX_AGE_HOURS=48`, `BROADCAST_MAX_PER_SWEEP=5`, `BROADCAST_SEND_DELAY_SECONDS=3.0`, `BROADCAST_MAX_RETRIES=3`, `BROADCAST_MAX_TOTAL_ATTEMPTS=5`, `BROADCAST_RETRY_BASE_SECONDS=1.0`, `BROADCAST_RETRY_MAX_SECONDS=30.0`), and admin alert threshold/cooldown settings (`ADMIN_ALERT_FAILURE_THRESHOLD=3`, `ADMIN_ALERT_COOLDOWN_SECONDS=900`) to `Settings` and `backend/.env.example`; pinned `aiohttp==3.14.5` explicitly in `backend/requirements.txt` (already locked in `requirements.lock`); strengthened `SecretRedactingFilter`, `sanitize_error_message()`, and third-party logger filtering (`httpx`, `httpcore`, `telegram`, `discord`, `aiohttp`) for Telegram bot URLs/tokens, Discord Bot headers, and Discord webhook URLs.
   - **Step 2 (`0c9b6cc`, `feat(channels)`):** Added `Channel` ABC (`send_alert`, `healthcheck`, `name`, `enabled`, `start`, `stop`), `ChannelHealth`, `SendResult`, and typed errors (`ChannelRateLimitError`, `ChannelTransientError`, `ChannelPermanentError`) in `backend/app/channels/base.py`; added `ChannelManager` (skips disabled channels, reports `"disabled"` health, isolates startup/shutdown/health failures) in `backend/app/channels/manager.py`; added privacy-preserving `SubscriberRepository` (strips non-ID/PII keys, immediate hard-delete on `unsubscribe`) and `BroadcastLogRepository` (preserves terminal `"sent"` state, pending query enforces active/unexpired check, 48h window, oldest-first ordering, per-sweep cap, and partial-failure retries) in `backend/app/core/repositories.py`.
@@ -70,7 +70,8 @@
   - **Live-Test Helpers (`bb699bd`, `chore(scripts)`):** Added `scripts/live_ingest_once.py`, `scripts/live_broadcast_once.py` (`--discord`), `scripts/live_admin_alert_once.py`, and read-only `scripts/db_inspect.py` with `README.md` PowerShell walkthrough.
   - **Step 8c-1 (`4d109ab`, `fix(broadcast)`):** Diagnosed why games 25 & 26 broadcast template fallback at `09:35:58–09:36:02` while `/latest` later showed AI summaries (`enrich_pending(limit=5)` spent all 5 slots on old backlog games `1..5` ordered by `id ASC` before `BroadcastDispatcher` sent games `25..26`; games `25..26` were enriched later at `12:19:29–12:19:31`). Added `AI_CALL_LOGS` to `scripts/db_inspect.py`, `BROADCAST_ENRICH_TIMEOUT_SECONDS=10.0` in `Settings` & `.env.example`, `GameSummarizer.enrich_game_ids(...)` (targets only the sweep's pending games needing enrichment, respects RPM limiter & skips wait on cooldown, bounded timeout with template fallback), wired into `BroadcastDispatcher.dispatch_pending` & `run_broadcast_job`, isolated `test_settings` (`_env_file=None`) in `backend/tests/conftest.py`, and added targeted enrichment/timeout/cooldown tests in `backend/tests/test_broadcast_dispatcher.py`.
   - **Step 8c-2 (`7ff1966`, `fix(ai)`):** Separated disclaimers in `backend/app/ai/disclaimer.py` (`AI_DISCLAIMER` unchanged solely for AI-generated outputs; `TEMPLATE_DISCLAIMER`/`FALLBACK_DISCLAIMER` = `"Summary generated from store data — verify final specs and expiry on the official store page."`; `REFUSAL_DISCLAIMER` = `"FreePlay assistant — ask about listed free PC game giveaways or check the official store page."`). Updated `backend/app/ai/qa.py`, `backend/app/channels/formatting.py`, `scripts/eval_ai.py`, and tests (`test_ai_guardrails.py`, `test_ai_qa.py`, `test_formatting.py`, `test_telegram_channel.py`, `test_discord_channel.py`).
-  - **Step 8c-3 (`fix(guardrails)`):** Updated `URL_PATTERN` in `backend/app/ai/guardrails.py` so bare domain names without scheme, `www.`, or `/path`/`?`/`#` (e.g. `"(itch.io)"`) are preserved in titles and summaries while real/path-bearing URLs are still stripped; added tests for `"OUTBREAK BREAKER (itch.io) Giveaway"` in `backend/tests/test_ai_guardrails.py` and `backend/tests/test_formatting.py`.
+  - **Step 8c-3 (`626ad9c`, `fix(guardrails)`):** Updated `URL_PATTERN` in `backend/app/ai/guardrails.py` so bare domain names without scheme, `www.`, or `/path`/`?`/`#` (e.g. `"(itch.io)"`) are preserved in titles and summaries while real/path-bearing URLs are still stripped; added tests for `"OUTBREAK BREAKER (itch.io) Giveaway"` in `backend/tests/test_ai_guardrails.py` and `backend/tests/test_formatting.py`.
+  - **Step 8c-4 (`fix(telegram)`):** Added configurable `TELEGRAM_CONNECT_TIMEOUT_SECONDS=15.0`, `TELEGRAM_READ_TIMEOUT_SECONDS=15.0`, `TELEGRAM_WRITE_TIMEOUT_SECONDS=15.0` in `Settings` & `backend/.env.example`; applied timeouts to `Application.builder()` and `get_updates_*` in `backend/app/channels/telegram_channel.py`; registered `handle_error` logging a single sanitized line with no traceback/URLs/token; added `_safe_reply` retrying transient `TimedOut`/`NetworkError`/`RetryAfter` once and never crashing handlers on repeated timeouts; added tests in `backend/tests/test_telegram_channel.py`.
 - **Tests / evidence:**
   - Step 1 (`6697b57`): `pip check` clean, `py_compile` clean, full offline suite **230 passed** (`16.46s`).
   - Step 2 (`0c9b6cc`): `py_compile` clean, full offline suite **237 passed** (`15.38s`).
@@ -85,7 +86,8 @@
   - Step 8b (`d0c859b`): `ruff check` **0 errors** across all Phase 3, API, schema, and test files; full offline suite **270 passed** (`16.60s`).
   - Step 8c-1 (`4d109ab`): `ruff check` **0 errors**; full offline suite **272 passed** (`16.60s`).
   - Step 8c-2 (`7ff1966`): `ruff check` **0 errors**; full offline suite **272 passed** (`16.91s`).
-  - Step 8c-3: `ruff check` **0 errors**; full offline suite **274 passed** (`16.72s`).
+  - Step 8c-3 (`626ad9c`): `ruff check` **0 errors**; full offline suite **274 passed** (`16.72s`).
+  - Step 8c-4: `ruff check` **0 errors**; full offline suite **276 passed** (`16.33s`).
 - **Source Attribution & Terms Compliance (all 3 permitted sources):**
   - **Alert URL Rule:** `claim_url` plus one static attribution link owned by the deterministic formatter (`https://www.gamerpower.com` when `game.source == "gamerpower"` or when `game.source == "rss"` originates from a `gamerpower.com` feed, determined strictly from stored metadata); AI/LLM output remains strictly limited to `claim_url`.
   - **1. GamerPower API (`https://www.gamerpower.com/api-read`):**

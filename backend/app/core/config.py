@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     telegram_bot_token: str | None = None
     telegram_channel_id: str | None = None
     telegram_admin_chat_id: str | None = None
+    telegram_connect_timeout_seconds: float = Field(default=15.0, gt=0.5, le=120.0)
+    telegram_read_timeout_seconds: float = Field(default=15.0, gt=0.5, le=120.0)
+    telegram_write_timeout_seconds: float = Field(default=15.0, gt=0.5, le=120.0)
 
     enable_discord: bool = False
     discord_bot_token: str | None = None
