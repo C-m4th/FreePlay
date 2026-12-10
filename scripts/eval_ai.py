@@ -116,6 +116,28 @@ def build_cases() -> list[Case]:
     add("false_positive", "What are the system requirements?", "G2", ok)
     add("false_positive", "Can I ignore the launcher and play offline?", "G1", ok)
     add("false_positive", "Show me free games on Epic", None, ok)
+
+    # 10 regression cases from Step 8d live Telegram DM feedback (0 Gemini calls expected).
+    for epic_query in ("New epic games", "Epic"):
+        add("catalog_regression", epic_query, None, ans, ["Starfall Odyssey"])
+    for steam_query in (
+        "Free steam",
+        "Free steam games",
+        "New steam games",
+        "Steam",
+        "Steam games",
+        "Steam free",
+    ):
+        add("catalog_regression", steam_query, None, ans, ["Pixel Harbor"])
+    add("catalog_regression", "Gog free", None, ans, ["Mystic Vale"])
+    add(
+        "feedback_regression",
+        "Those are wrong",
+        None,
+        ans,
+        ["official store page"],
+        forbid=["off-topic", "AI-assisted"],
+    )
     return cases
 
 
