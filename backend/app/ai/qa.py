@@ -30,6 +30,7 @@ from app.ai.guardrails import (
     classify_off_topic,
     detect_prompt_injection,
     filter_urls,
+    has_store_or_platform_term,
     normalize_text,
 )
 from app.ai.prompts import (
@@ -298,6 +299,7 @@ class GroundedQA:
         metadata_list: list[dict[str, Any]],
         games: list[Game],
         *,
+        question: str = "",
         index_games: Sequence[Game] | None = None,
         catalog_index: list[dict[str, Any]] | None = None,
     ) -> QAAnswerOutput:
@@ -306,6 +308,9 @@ class GroundedQA:
             raise AIError(ai_errors.OUTPUT_GUARDRAIL)
 
         all_meta = metadata_list + (catalog_index or [])
+        if output.status == "off_topic" and question and has_store_or_platform_term(question):
+            raise AIError(ai_errors.UNGROUNDED_ANSWER, "false_off_topic")
+
         if output.status == "answered":
             if not output.cited_fields:
                 raise AIError(ai_errors.UNGROUNDED_ANSWER, "no citations")
@@ -458,6 +463,7 @@ class GroundedQA:
                 parsed,
                 metadata_list,
                 detail_games,
+                question=q,
                 index_games=all_active,
                 catalog_index=catalog_index,
             )

@@ -611,3 +611,21 @@ async def test_count_postcheck_rejects_mismatched_counts_and_allows_specs_and_ex
     assert ok_res.status == "answered"
     assert ok_res.is_fallback is False
     assert "8 GB RAM" in ok_res.answer
+
+
+async def test_false_model_off_topic_for_store_or_platform_query_is_rejected(
+    ai_settings: Settings, db_session: Session
+) -> None:
+    """If Gemini wrongly returns status='off_topic' on a store/platform query, reject & fall back."""
+    make_game(db_session, store="steam", title="Steam Harbor", normalized_title="steam harbor")
+    db_session.commit()
+
+    qa, _sdk = _qa(
+        ai_settings,
+        respond(_answer_json("off_topic", "That looks off-topic.", [])),
+    )
+    res = await qa.answer(db_session, question="Can I play Steam Harbor on Steam Deck?")
+    db_session.commit()
+    assert res.status != "off_topic"
+    assert res.is_fallback is True
+    assert res.fallback_reason == "ungrounded_answer: false_off_topic"

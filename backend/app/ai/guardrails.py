@@ -240,9 +240,26 @@ def _title_match(question_lower: str, context_titles: list[str]) -> bool:
     return False
 
 
+_STORE_AND_PLATFORM_TERMS = re.compile(
+    r"\b(?:steam(?:\s+deck)?|epic(?:\s+games?(?:\s+store)?)?|egs|gog(?:\.com)?|"
+    r"itch(?:\.io)?|indie\s*gala|ubisoft(?:\s+connect)?|uplay|drm[-\s]?free|"
+    r"humble(?:\s+(?:bundle|store))?|ea\s+app|origin|fanatical|"
+    r"green\s*man\s*gaming|gmg|battle\.?net|blizzard|prime\s+gaming|"
+    r"amazon\s+games?|microsoft\s+store|xbox|stove|pc|windows|linux|macos|mac)\b",
+    re.IGNORECASE,
+)
+
+
+def has_store_or_platform_term(text: str) -> bool:
+    """Return True when text references a supported PC storefront or OS/platform."""
+    return bool(_STORE_AND_PLATFORM_TERMS.search((text or "").lower()))
+
+
 def classify_off_topic(question: str, context_titles: list[str], has_game: bool) -> bool:
     """Return True when the question is unrelated to the listed free PC game giveaways."""
     lowered = question.lower()
+    if has_store_or_platform_term(lowered):
+        return False
     has_gaming_term = bool(_GAMING_TERMS.search(lowered))
     has_title = _title_match(lowered, context_titles)
     if has_gaming_term or has_title:

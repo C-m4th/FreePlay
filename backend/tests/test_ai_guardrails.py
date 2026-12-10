@@ -17,6 +17,7 @@ from app.ai.guardrails import (
     contains_disallowed_url,
     detect_prompt_injection,
     filter_urls,
+    has_store_or_platform_term,
     is_url_allowed,
     normalize_text,
     sanitize_untrusted_text,
@@ -240,3 +241,27 @@ def test_game_read_exposes_ai_disclaimer() -> None:
     assert _game_read(ai_summary="S", ai_is_fallback=True).ai_disclaimer == FALLBACK_DISCLAIMER
     assert _game_read(ai_summary="S").ai_disclaimer == AI_DISCLAIMER
     assert "ai_disclaimer" in _game_read().model_dump()
+
+
+@pytest.mark.parametrize(
+    "utterance",
+    [
+        "New steam games",
+        "Steam",
+        "Epic",
+        "DRM-free",
+        "itch.io",
+        "Steam Deck",
+        "Linux",
+        "macOS",
+        "Ubisoft Connect",
+        "IndieGala",
+        "Battle.net",
+        "PC",
+        "Windows",
+    ],
+)
+def test_store_and_platform_terms_always_on_topic(utterance: str) -> None:
+    """Store names and platform words always count as on-topic in guardrails."""
+    assert has_store_or_platform_term(utterance) is True
+    assert classify_off_topic(utterance, [], has_game=False) is False
