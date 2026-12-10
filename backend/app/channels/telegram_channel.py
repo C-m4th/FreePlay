@@ -9,6 +9,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
 from telegram import (
+    BotCommand,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     LinkPreviewOptions,
@@ -67,6 +68,17 @@ logger = logging.getLogger("freeplay.channels.telegram")
 
 _HTML_LINK_PREVIEW_DISABLED = LinkPreviewOptions(is_disabled=True)
 _ANY_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+
+TELEGRAM_BOT_COMMANDS: tuple[BotCommand, ...] = (
+    BotCommand("start", "Welcome message and overview"),
+    BotCommand("help", "Commands, privacy, and usage info"),
+    BotCommand("latest", "Show latest active free PC games"),
+    BotCommand("steam", "Show active free Steam giveaways"),
+    BotCommand("epicgames", "Show active free Epic Games giveaways"),
+    BotCommand("gog", "Show active free GOG giveaways"),
+    BotCommand("subscribe", "Save store preference filter"),
+    BotCommand("unsubscribe", "Delete your saved preferences"),
+)
 
 
 class TelegramChannel(Channel):
@@ -224,6 +236,7 @@ class TelegramChannel(Channel):
             if updater is not None:
                 await updater.start_polling(drop_pending_updates=True)
             self._bot = self._bot or getattr(self._application, "bot", None)
+            await self._register_bot_commands()
             self._started = True
             self._last_error = None
             logger.info("Telegram bot polling started.")
@@ -236,6 +249,21 @@ class TelegramChannel(Channel):
             self._last_error = reason
             self._consecutive_failures += 1
             raise ChannelTransientError(self.name, reason) from exc
+
+    async def _register_bot_commands(self) -> None:
+        """Register the official Telegram command menu once at startup; never crash startup."""
+        bot = self.active_bot
+        set_commands = getattr(bot, "set_my_commands", None)
+        if not callable(set_commands):
+            return
+        try:
+            await set_commands(list(TELEGRAM_BOT_COMMANDS))
+        except Exception as exc:  # noqa: BLE001 - command menu sync must not block startup
+            logger.warning(
+                "Telegram setMyCommands failed (%s): %s",
+                type(exc).__name__,
+                self._sanitize_log_reason(exc),
+            )
 
     async def stop(self) -> None:
         """Gracefully stop Telegram polling and shut down the PTB application."""
@@ -442,6 +470,9 @@ class TelegramChannel(Channel):
             f"{channel_line}"
             "Available commands:\n"
             "• /latest [store] — Show up to 5 active free PC games\n"
+            "• /steam — Show active Steam free giveaways\n"
+            "• /epicgames — Show active Epic Games Store giveaways\n"
+            "• /gog — Show active GOG free giveaways\n"
             "• /subscribe [stores...] — Save store preferences\n"
             "• /unsubscribe — Delete your saved subscription record immediately\n"
             "• /help — Usage and privacy info\n\n"
@@ -467,8 +498,12 @@ class TelegramChannel(Channel):
         reply = (
             "<b>FreePlay Bot Help</b>\n\n"
             "/latest [store] — List up to 5 active free PC game giveaways\n"
+            "/steam — List active Steam free giveaways\n"
+            "/epicgames — List active Epic Games Store giveaways\n"
+            "/gog — List active GOG free giveaways\n"
             "/subscribe [stores...] — Save notification preferences (no phone/email stored)\n"
-            "/unsubscribe — Immediately delete your chat ID and preferences\n\n"
+            "/unsubscribe — Immediately delete your chat ID and preferences\n"
+            "/help — Show this help and privacy notice\n\n"
             "<b>Privacy:</b> Only your Telegram chat ID and store preferences are stored.\n"
             "<b>Note:</b> Private DM questions are answered by grounded AI/fallback templates — "
             "always verify final specs and expiry on the official store page."

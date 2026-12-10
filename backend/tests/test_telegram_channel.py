@@ -7,7 +7,14 @@ from typing import Any
 
 import pytest
 from sqlalchemy import Engine, select
-from telegram import Chat, LinkPreviewOptions, Message, MessageEntity, Update
+from telegram import (
+    BotCommand,
+    Chat,
+    LinkPreviewOptions,
+    Message,
+    MessageEntity,
+    Update,
+)
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TimedOut
 from telegram.ext import CommandHandler
@@ -33,9 +40,17 @@ class _FakeTelegramBot:
     def __init__(self) -> None:
         self.photos: list[dict[str, Any]] = []
         self.messages: list[dict[str, Any]] = []
+        self.set_my_commands_calls: list[list[BotCommand]] = []
         self.photo_error: Exception | None = None
         self.message_error: Exception | None = None
         self.get_me_error: Exception | None = None
+        self.set_my_commands_error: Exception | None = None
+
+    async def set_my_commands(self, commands: list[BotCommand], **_kwargs: Any) -> bool:
+        if self.set_my_commands_error is not None:
+            raise self.set_my_commands_error
+        self.set_my_commands_calls.append(list(commands))
+        return True
 
     async def send_photo(self, **kwargs: Any) -> SimpleNamespace:
         if self.photo_error is not None:
@@ -765,3 +780,70 @@ async def test_telegram_store_commands_case_insensitive_and_identical_to_typed(
         in up_cmd_gog.effective_message.replies[0]["text"]
     )
     assert fake_sdk.calls == []
+
+
+async def test_telegram_menus_and_set_my_commands_startup_isolation(
+    test_settings: Settings,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """/start and /help list all 7 user commands; startup calls setMyCommands once & isolates failure."""
+    settings = _tg_settings(test_settings)
+    setup_logging(settings)
+    token = settings.telegram_bot_token or ""
+    bot = _FakeTelegramBot()
+    fake_app = _FakeApplication(bot)
+    channel = TelegramChannel(settings, application=fake_app, bot=bot)
+
+    await channel.start()
+    assert len(bot.set_my_commands_calls) == 1
+    registered = bot.set_my_commands_calls[0]
+    assert [cmd.command for cmd in registered] == [
+        "start",
+        "help",
+        "latest",
+        "steam",
+        "epicgames",
+        "gog",
+        "subscribe",
+        "unsubscribe",
+    ]
+    assert all(cmd.command == cmd.command.lower() and cmd.description.strip() for cmd in registered)
+
+    ctx = SimpleNamespace(args=[])
+    start_up = _make_update()
+    help_up = _make_update()
+    await channel.handle_start(start_up, ctx)
+    await channel.handle_help(help_up, ctx)
+    for text in (
+        start_up.effective_message.replies[0]["text"],
+        help_up.effective_message.replies[0]["text"],
+    ):
+        for cmd_name in (
+            "/latest",
+            "/steam",
+            "/epicgames",
+            "/gog",
+            "/subscribe",
+            "/unsubscribe",
+            "/help",
+        ):
+            assert cmd_name in text
+
+    # Failing setMyCommands must log one sanitized line and never prevent startup.
+    failing_bot = _FakeTelegramBot()
+    failing_bot.set_my_commands_error = NetworkError(
+        f"POST https://api.telegram.org/bot{token}/setMyCommands timed out"
+    )
+    failing_app = _FakeApplication(failing_bot)
+    ch2 = TelegramChannel(settings, application=failing_app, bot=failing_bot)
+    with caplog.at_level(logging.WARNING, logger="freeplay"):
+        await ch2.start()
+
+    assert ch2._started is True
+    assert token not in caplog.text
+    assert "api.telegram.org" not in caplog.text
+    warnings = [r for r in caplog.records if "setMyCommands" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "\n" not in warnings[0].getMessage()
+    await channel.stop()
+    await ch2.stop()
