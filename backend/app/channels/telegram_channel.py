@@ -50,7 +50,6 @@ from app.channels.formatting import (
     LATEST_MAX_GAMES,
     escape_telegram_html,
     format_telegram_alert,
-    format_telegram_catalog_reply,
     format_telegram_latest,
     format_telegram_qa_reply,
     match_friendly_greeting,
@@ -61,6 +60,7 @@ from app.core.db import SessionLocal, session_scope
 from app.core.logging import sanitize_error_message
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.repositories import GameRepository, SubscriberRepository
+from app.ingestion.normalizer import canonicalize_store_filter
 from app.models.game import Game
 
 logger = logging.getLogger("freeplay.channels.telegram")
@@ -140,6 +140,9 @@ class TelegramChannel(Channel):
         application.add_handler(CommandHandler("subscribe", self.handle_subscribe))
         application.add_handler(CommandHandler("unsubscribe", self.handle_unsubscribe))
         application.add_handler(CommandHandler("latest", self.handle_latest))
+        application.add_handler(CommandHandler("steam", self.handle_steam))
+        application.add_handler(CommandHandler("epicgames", self.handle_epicgames))
+        application.add_handler(CommandHandler("gog", self.handle_gog))
         application.add_handler(
             MessageHandler(
                 filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND,
@@ -548,33 +551,79 @@ class TelegramChannel(Channel):
             message, reply, link_preview_options=_HTML_LINK_PREVIEW_DISABLED
         )
 
-    async def handle_latest(
+    async def _reply_game_list(
         self,
-        update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        message: Any,
+        *,
+        store_slug: str | None,
     ) -> None:
-        """Return up to 5 active giveaways directly from DB (0 Gemini calls)."""
-        message = update.effective_message
-        if message is None:
-            return
-
-        args = [arg.strip() for arg in (getattr(context, "args", None) or []) if arg.strip()]
-        store = args[0] if args else None
+        """Query active games for an optional store slug and send a shared formatted list."""
         with session_scope(self._session_factory) as session:
-            games, _total = GameRepository.list_games(
+            games, total = GameRepository.list_games(
                 session,
-                store=store,
+                store=store_slug,
                 active_only=True,
                 limit=LATEST_MAX_GAMES,
             )
-
-        rendered = format_telegram_latest(games)
+            rendered = format_telegram_latest(
+                games,
+                total=total,
+                store_slug=store_slug,
+            )
         await self._safe_reply(
             message,
             rendered,
             parse_mode=ParseMode.HTML,
             link_preview_options=_HTML_LINK_PREVIEW_DISABLED,
         )
+
+    async def handle_latest(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+    ) -> None:
+        """Return active giveaways directly from DB (0 Gemini calls)."""
+        message = update.effective_message
+        if message is None:
+            return
+
+        args = [arg.strip() for arg in (getattr(context, "args", None) or []) if arg.strip()]
+        raw_store = " ".join(args) if args else None
+        store_slug = canonicalize_store_filter(raw_store) if raw_store else None
+        await self._reply_game_list(message, store_slug=store_slug)
+
+    async def handle_steam(
+        self,
+        update: Update,
+        _context: ContextTypes.DEFAULT_TYPE,
+    ) -> None:
+        """Return active Steam giveaways directly from DB (0 Gemini calls)."""
+        message = update.effective_message
+        if message is None:
+            return
+        await self._reply_game_list(message, store_slug="steam")
+
+    async def handle_epicgames(
+        self,
+        update: Update,
+        _context: ContextTypes.DEFAULT_TYPE,
+    ) -> None:
+        """Return active Epic Games Store giveaways directly from DB (0 Gemini calls)."""
+        message = update.effective_message
+        if message is None:
+            return
+        await self._reply_game_list(message, store_slug="epic")
+
+    async def handle_gog(
+        self,
+        update: Update,
+        _context: ContextTypes.DEFAULT_TYPE,
+    ) -> None:
+        """Return active GOG giveaways directly from DB (0 Gemini calls)."""
+        message = update.effective_message
+        if message is None:
+            return
+        await self._reply_game_list(message, store_slug="gog")
 
     async def handle_dm_question(
         self,
@@ -623,23 +672,9 @@ class TelegramChannel(Channel):
             return
 
         if (catalog_intent := detect_catalog_intent(question)) is not None:
-            with session_scope(self._session_factory) as session:
-                games, total = GameRepository.list_games(
-                    session,
-                    store=catalog_intent.store_slug,
-                    active_only=True,
-                    limit=LATEST_MAX_GAMES,
-                )
-                rendered_catalog = format_telegram_catalog_reply(
-                    games,
-                    total,
-                    store_slug=catalog_intent.store_slug,
-                )
-            await self._safe_reply(
+            await self._reply_game_list(
                 message,
-                rendered_catalog,
-                parse_mode=ParseMode.HTML,
-                link_preview_options=_HTML_LINK_PREVIEW_DISABLED,
+                store_slug=catalog_intent.store_slug,
             )
             return
 

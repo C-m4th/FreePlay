@@ -7,9 +7,10 @@ from typing import Any
 
 import pytest
 from sqlalchemy import Engine, select
-from telegram import LinkPreviewOptions
+from telegram import Chat, LinkPreviewOptions, Message, MessageEntity, Update
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TimedOut
+from telegram.ext import CommandHandler
 
 from app.ai.client import GeminiClient
 from app.ai.disclaimer import AI_DISCLAIMER, REFUSAL_DISCLAIMER, TEMPLATE_DISCLAIMER
@@ -160,7 +161,7 @@ async def test_telegram_lifecycle_registers_handlers_and_stops_cleanly(
     fake_app = _FakeApplication(bot)
     channel = TelegramChannel(_tg_settings(test_settings), application=fake_app, bot=bot)
     channel.register_handlers(fake_app)
-    assert len(fake_app.handlers) == 6
+    assert len(fake_app.handlers) == 9
     assert len(fake_app.error_handlers) == 1
 
     await channel.start()
@@ -657,3 +658,110 @@ async def test_telegram_dm_feedback_phrases_skip_ai_with_neutral_footer(
         assert "looks off-topic" not in reply.lower()
 
     assert len(fake_sdk.calls) == 0
+
+
+async def test_telegram_store_commands_case_insensitive_and_identical_to_typed(
+    ai_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """/steam, /epicgames, /gog match case-insensitively and match /latest & typed DM queries."""
+    session_factory = create_session_factory(db_engine)
+    with session_factory() as session:
+        make_game(
+            session,
+            source_id="st-cmd-1",
+            title="Steam Command Pick",
+            normalized_title="steam command pick",
+            store="steam",
+            claim_url="https://www.gamerpower.com/open/steam-cmd-1",
+        )
+        make_game(
+            session,
+            source_id="ep-cmd-1",
+            title="Epic Command Pick",
+            normalized_title="epic command pick",
+            store="epic",
+            claim_url="https://www.gamerpower.com/open/epic-cmd-1",
+        )
+
+    fake_app = _FakeApplication(_FakeTelegramBot())
+    fake_sdk = FakeSDK(respond('{"status":"answered","answer":"unused","cited_fields":["title"]}'))
+    channel = TelegramChannel(
+        _tg_settings(ai_settings),
+        session_factory=session_factory,
+        gemini_client=GeminiClient(ai_settings, sdk_client=fake_sdk),
+        application=fake_app,
+        rate_limiter=SlidingWindowRateLimiter(max_requests=20, window_seconds=60.0),
+    )
+    channel.register_handlers(fake_app)
+
+    cmd_handlers = {
+        next(iter(h.commands)): h for h in fake_app.handlers if isinstance(h, CommandHandler)
+    }
+    assert {"steam", "epicgames", "gog"} <= set(cmd_handlers)
+
+    dummy_bot = SimpleNamespace(username="FreePlayBot")
+    for raw_cmd, expected_key in (
+        ("/Steam", "steam"),
+        ("/EpicGames", "epicgames"),
+        ("/GOG", "gog"),
+        ("/EpicGames@FreePlayBot", "epicgames"),
+    ):
+        token = raw_cmd.split()[0]
+        msg = Message(
+            message_id=10,
+            date=datetime(2026, 12, 10, 12, 0, tzinfo=UTC),
+            chat=Chat(id=777010, type="private"),
+            text=raw_cmd,
+            entities=[MessageEntity(type=MessageEntity.BOT_COMMAND, offset=0, length=len(token))],
+        )
+        msg.set_bot(dummy_bot)
+        assert cmd_handlers[expected_key].check_update(Update(update_id=1, message=msg)) is not None
+
+    ctx = SimpleNamespace(args=[])
+
+    # /steam == /latest steam == "free steam"
+    up_cmd_steam = _make_update(chat_id=777010)
+    up_latest_steam = _make_update(chat_id=777010)
+    up_typed_steam = _make_update(chat_id=777010, text="free steam")
+    await channel.handle_steam(up_cmd_steam, ctx)
+    await channel.handle_latest(up_latest_steam, SimpleNamespace(args=["steam"]))
+    await channel.handle_dm_question(up_typed_steam, ctx)
+    assert (
+        up_cmd_steam.effective_message.replies[0]["text"]
+        == up_latest_steam.effective_message.replies[0]["text"]
+        == up_typed_steam.effective_message.replies[0]["text"]
+    )
+    assert "Steam Command Pick" in up_cmd_steam.effective_message.replies[0]["text"]
+
+    # /epicgames == /latest epicgames == "epicgames"
+    up_cmd_epic = _make_update(chat_id=777010)
+    up_latest_epic = _make_update(chat_id=777010)
+    up_typed_epic = _make_update(chat_id=777010, text="epicgames")
+    await channel.handle_epicgames(up_cmd_epic, ctx)
+    await channel.handle_latest(up_latest_epic, SimpleNamespace(args=["epicgames"]))
+    await channel.handle_dm_question(up_typed_epic, ctx)
+    assert (
+        up_cmd_epic.effective_message.replies[0]["text"]
+        == up_latest_epic.effective_message.replies[0]["text"]
+        == up_typed_epic.effective_message.replies[0]["text"]
+    )
+    assert "Epic Command Pick" in up_cmd_epic.effective_message.replies[0]["text"]
+
+    # /gog == /latest gog == "gog games" (0 GOG active games)
+    up_cmd_gog = _make_update(chat_id=777010)
+    up_latest_gog = _make_update(chat_id=777010)
+    up_typed_gog = _make_update(chat_id=777010, text="gog games")
+    await channel.handle_gog(up_cmd_gog, ctx)
+    await channel.handle_latest(up_latest_gog, SimpleNamespace(args=["gog"]))
+    await channel.handle_dm_question(up_typed_gog, ctx)
+    assert (
+        up_cmd_gog.effective_message.replies[0]["text"]
+        == up_latest_gog.effective_message.replies[0]["text"]
+        == up_typed_gog.effective_message.replies[0]["text"]
+    )
+    assert (
+        "There are currently no active GOG giveaways in FreePlay."
+        in up_cmd_gog.effective_message.replies[0]["text"]
+    )
+    assert fake_sdk.calls == []

@@ -17,7 +17,7 @@ from app.models.game import Game
 CATALOG_LIST_LIMIT = 5
 
 _STORE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("epic", re.compile(r"\b(?:epic(?:\s+games?(?:\s+store)?)?|egs)\b", re.IGNORECASE)),
+    ("epic", re.compile(r"\b(?:epic(?:\s*games?(?:\s+store)?)?|egs)\b", re.IGNORECASE)),
     ("steam", re.compile(r"\bsteam(?!\s+deck\b)\b", re.IGNORECASE)),
     ("gog", re.compile(r"\bgog(?:\.com)?\b", re.IGNORECASE)),
     ("itch", re.compile(r"\bitch(?:\.io)?\b", re.IGNORECASE)),

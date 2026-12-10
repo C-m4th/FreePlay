@@ -259,6 +259,7 @@ async def test_run_broadcast_job_enriches_and_never_blocks_on_ai_failure(
             claim_url="https://www.gamerpower.com/open/ai-enriched",
             ai_summary=None,
             first_seen=now - timedelta(minutes=10),
+            end_date=now + timedelta(days=5),
         )
         g2 = make_game(
             session,
@@ -267,6 +268,7 @@ async def test_run_broadcast_job_enriches_and_never_blocks_on_ai_failure(
             claim_url="https://www.gamerpower.com/open/ai-error-fallback",
             ai_summary=None,
             first_seen=now - timedelta(minutes=5),
+            end_date=now + timedelta(days=5),
         )
         g1_id, g2_id = g1.id, g2.id
 
@@ -304,6 +306,7 @@ async def test_run_broadcast_job_enriches_and_never_blocks_on_ai_failure(
             claim_url="https://www.gamerpower.com/open/template-fb",
             ai_summary=None,
             first_seen=now - timedelta(minutes=1),
+            end_date=now + timedelta(days=5),
         )
         g3_id = g3.id
 

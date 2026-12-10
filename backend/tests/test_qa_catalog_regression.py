@@ -279,7 +279,10 @@ async def test_30_game_regression_catalog_consistency_and_feedback(
 
     up_latest_gog = _tg_update("/latest gog")
     await tg.handle_latest(up_latest_gog, SimpleNamespace(args=["gog"]))
-    assert "No active free PC game giveaways" in up_latest_gog.effective_message.replies[0]["text"]
+    assert (
+        "There are currently no active GOG giveaways in FreePlay."
+        in up_latest_gog.effective_message.replies[0]["text"]
+    )
 
     assert sdk.calls == []
 

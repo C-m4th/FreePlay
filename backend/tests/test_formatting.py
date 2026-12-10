@@ -438,6 +438,8 @@ def test_catalog_reply_formatters_cap_at_five_and_use_template_footer() -> None:
             store="steam",
             source="gamerpower",
             claim_url=f"https://www.gamerpower.com/open/steam-quest-{i}",
+            ai_summary=None,
+            ai_is_fallback=True,
         )
         for i in range(1, 8)
     ]
@@ -468,3 +470,18 @@ def test_catalog_reply_formatters_cap_at_five_and_use_template_footer() -> None:
     assert "There are currently no active GOG giveaways in FreePlay." in dc_empty
     assert TEMPLATE_DISCLAIMER in tg_empty and AI_DISCLAIMER not in tg_empty
     assert TEMPLATE_DISCLAIMER in dc_empty and AI_DISCLAIMER not in dc_empty
+
+    ai_games = [
+        _make_game(
+            id=1,
+            title="AI Quest 1",
+            normalized_title="ai quest 1",
+            store="steam",
+            ai_summary="Verified AI gameplay summary for testing.",
+            ai_is_fallback=False,
+        )
+    ]
+    tg_ai = format_telegram_catalog_reply(ai_games, 1, store_slug="steam")
+    assert AI_DISCLAIMER in tg_ai
+    assert TEMPLATE_DISCLAIMER not in tg_ai
+    assert detect_catalog_intent("epicgames") == detect_catalog_intent("epic")
