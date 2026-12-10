@@ -1,6 +1,7 @@
 """GroundedQA: guardrails, injection (user + description), off-topic, not-in-metadata, failures."""
 
 import json
+from datetime import UTC, datetime
 
 import pytest
 from google.genai import errors as genai_errors
@@ -472,3 +473,32 @@ async def test_fallback_all_intents_and_missing_fields(
 
     empty_fb = build_fallback_answer("Any games?", [])
     assert empty_fb.status == "not_in_metadata" and empty_fb.answer == NO_CONTEXT_MESSAGE
+
+
+async def test_qa_metadata_and_fallback_format_end_date_human_readable(
+    ai_settings: Settings, db_session: Session
+) -> None:
+    """Q&A prompt metadata and fallback answers format expiry as 'December 14, 2026 23:59 UTC'."""
+    game = make_game(
+        db_session,
+        title="Zi (Epic Games) Giveaway",
+        normalized_title="zi epic games giveaway",
+        claim_url="https://www.gamerpower.com/open/zi",
+        source_id="zi-1",
+        end_date=datetime(2026, 12, 14, 23, 59, tzinfo=UTC),
+    )
+
+    qa, sdk = _qa(
+        ai_settings,
+        respond(_answer_json("answered", "It ends on December 14, 2026 23:59 UTC.", ["end_date"])),
+    )
+    res = await qa.answer(db_session, question="When does Zi end?", game_id=game.id)
+    prompt = sdk.calls[0]["contents"]
+    assert "December 14, 2026 23:59 UTC" in prompt
+    assert "2026-12-14T23:59:00" not in prompt
+    assert "December 14, 2026 23:59 UTC" in res.answer
+
+    fb = await GroundedQA(ai_settings.model_copy(update={"gemini_api_key": None})).answer(
+        db_session, question="When does Zi end?", game_id=game.id
+    )
+    assert "December 14, 2026 23:59 UTC" in fb.answer

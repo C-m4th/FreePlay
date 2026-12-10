@@ -536,3 +536,30 @@ async def test_telegram_error_handler_and_reply_timeout_retry_resilience(
     assert token not in fail_msg
     assert "https://" not in fail_msg
     assert caplog.records[0].exc_info is None
+
+
+async def test_telegram_dm_greetings_and_vague_catalog_queries_skip_ai(
+    ai_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """Greetings point to /help and vague prompts ('games', 'new games') hint /latest with 0 AI calls."""
+    session_factory = create_session_factory(db_engine)
+    fake_sdk = FakeSDK(respond('{"status":"answered","answer":"unused","cited_fields":["title"]}'))
+    channel = TelegramChannel(
+        _tg_settings(ai_settings),
+        session_factory=session_factory,
+        gemini_client=GeminiClient(ai_settings, sdk_client=fake_sdk),
+    )
+    ctx = SimpleNamespace(args=[])
+
+    for greeting in ("hi", "Hello!", "thanks"):
+        up = _make_update(chat_id=777001, text=greeting)
+        await channel.handle_dm_question(up, ctx)
+        assert "/help" in up.effective_message.replies[0]["text"]
+
+    for vague in ("games", "new games"):
+        up = _make_update(chat_id=777001, text=vague)
+        await channel.handle_dm_question(up, ctx)
+        assert "/latest" in up.effective_message.replies[0]["text"]
+
+    assert len(fake_sdk.calls) == 0

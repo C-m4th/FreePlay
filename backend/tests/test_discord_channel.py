@@ -463,3 +463,31 @@ async def test_discord_slash_commands_ask_latest_subscribe_unsubscribe(
 
     with session_factory() as session:
         assert len(list(session.scalars(select(AICallLog)).all())) == 3
+
+
+async def test_discord_ask_greetings_and_vague_catalog_queries_skip_ai(
+    ai_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """Discord /ask replies to greetings with /help and vague queries with /latest (0 AI calls)."""
+    session_factory = create_session_factory(db_engine)
+    fake_sdk = FakeSDK(respond('{"status":"answered","answer":"unused","cited_fields":["title"]}'))
+    channel = DiscordChannel(
+        _dc_settings(ai_settings),
+        session_factory=session_factory,
+        gemini_client=GeminiClient(ai_settings, sdk_client=fake_sdk),
+    )
+
+    for greeting in ("hi", "Hello!", "thanks"):
+        ix = _FakeInteraction(user_id=999001)
+        await channel.handle_ask(ix, greeting)
+        assert ix.events == ["defer", "followup.send"]
+        assert "/help" in ix.followup_messages[0]["content"]
+
+    for vague in ("games", "new games"):
+        ix = _FakeInteraction(user_id=999001)
+        await channel.handle_ask(ix, vague)
+        assert ix.events == ["defer", "followup.send"]
+        assert "/latest" in ix.followup_messages[0]["content"]
+
+    assert len(fake_sdk.calls) == 0

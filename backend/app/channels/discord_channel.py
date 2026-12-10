@@ -27,6 +27,8 @@ from app.channels.formatting import (
     format_discord_embed,
     format_discord_latest,
     format_discord_qa_reply,
+    match_friendly_greeting,
+    match_vague_catalog_query,
 )
 from app.core.config import Settings
 from app.core.db import SessionLocal, session_scope
@@ -377,6 +379,13 @@ class DiscordChannel(Channel):
         if not self._rate_limiter.allow(f"discord:{user_id}"):
             await interaction.followup.send(
                 content="You're asking questions too quickly. Please wait a minute and try again.",
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+
+        if (quick_reply := match_friendly_greeting(question) or match_vague_catalog_query(question)):
+            await interaction.followup.send(
+                content=quick_reply,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             return

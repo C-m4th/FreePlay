@@ -3,6 +3,7 @@
 import json
 from typing import Any
 
+from app.ai.fallback import format_end_date
 from app.ai.guardrails import MAX_DESCRIPTION_CHARS, sanitize_untrusted_text
 from app.models.game import Game
 
@@ -34,7 +35,9 @@ QA_SYSTEM_INSTRUCTION = (
     "Set status to 'not_in_metadata' if the requested information is not present in the "
     "metadata; reply \"I don't have that information; please check the official store page.\" "
     "and do not guess. "
-    "Set status to 'off_topic' if the question is not about the listed free PC game giveaways."
+    "Set status to 'off_topic' if the question is not about the listed free PC game giveaways. "
+    "When mentioning expiry dates, format them exactly as given in the metadata "
+    "(for example, 'December 14, 2026 23:59 UTC')."
 )
 
 
@@ -48,7 +51,7 @@ def build_game_metadata(game: Game) -> tuple[dict[str, Any], bool]:
     metadata: dict[str, Any] = {
         "title": title,
         "store": game.store,
-        "end_date": game.end_date.isoformat() if game.end_date else None,
+        "end_date": format_end_date(game.end_date),
         "worth": game.worth,
         "genres": list(game.genres or []),
         "platforms": list(game.platforms or []),

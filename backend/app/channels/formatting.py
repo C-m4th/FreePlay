@@ -488,3 +488,99 @@ def format_discord_qa_reply(
     budget = max(0, DISCORD_MESSAGE_MAX_CHARS - len(disclaimer) - 2)
     clipped_body = _truncate_plain(safe_body, budget)
     return f"{clipped_body}\n\n{disclaimer}" if clipped_body else disclaimer
+
+
+_GREETING_PHRASES = frozenset(
+    {
+        "hi",
+        "hii",
+        "hiii",
+        "hello",
+        "hey",
+        "heyy",
+        "hiya",
+        "yo",
+        "sup",
+        "greetings",
+        "hi there",
+        "hello there",
+        "hey there",
+        "good morning",
+        "good afternoon",
+        "good evening",
+    }
+)
+_THANKS_PHRASES = frozenset(
+    {
+        "thanks",
+        "thank you",
+        "thx",
+        "ty",
+        "tysm",
+        "thanks a lot",
+        "thank you so much",
+        "cheers",
+        "appreciate it",
+    }
+)
+_VAGUE_CATALOG_PHRASES = frozenset(
+    {
+        "game",
+        "games",
+        "new",
+        "new game",
+        "new games",
+        "free",
+        "free game",
+        "free games",
+        "latest",
+        "latest game",
+        "latest games",
+        "deals",
+        "free deals",
+        "giveaways",
+        "free giveaways",
+        "any games",
+        "any new games",
+        "any free games",
+        "what games",
+        "what's free",
+        "whats free",
+        "list",
+        "list games",
+        "show games",
+        "show free games",
+    }
+)
+
+
+def _normalize_short_phrase(text: str | None) -> str:
+    collapsed = " ".join((text or "").strip().lower().split())
+    return collapsed.rstrip("!?.,;: ")
+
+
+def match_friendly_greeting(text: str | None) -> str | None:
+    """Return a friendly /help reply for standalone greetings or thanks, else None."""
+    normalized = _normalize_short_phrase(text)
+    if normalized in _GREETING_PHRASES:
+        return (
+            "Hi! I'm the FreePlay bot. Ask me about active free PC game giveaways, "
+            "or use /help to view all commands and /latest to see current deals."
+        )
+    if normalized in _THANKS_PHRASES:
+        return (
+            "You're welcome! Ask anytime about an active free PC game giveaway, "
+            "or use /help to see all commands."
+        )
+    return None
+
+
+def match_vague_catalog_query(text: str | None) -> str | None:
+    """Return a short /latest hint for vague single-phrase prompts like 'games' or 'new games'."""
+    normalized = _normalize_short_phrase(text)
+    if normalized in _VAGUE_CATALOG_PHRASES:
+        return (
+            "Use /latest (or /latest steam) to browse up to 5 active free PC game giveaways "
+            "right now, or ask a specific question about a game, store, worth, or end date."
+        )
+    return None

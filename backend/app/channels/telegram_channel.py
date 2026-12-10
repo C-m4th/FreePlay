@@ -50,6 +50,8 @@ from app.channels.formatting import (
     format_telegram_alert,
     format_telegram_latest,
     format_telegram_qa_reply,
+    match_friendly_greeting,
+    match_vague_catalog_query,
 )
 from app.core.config import Settings
 from app.core.db import SessionLocal, session_scope
@@ -592,6 +594,14 @@ class TelegramChannel(Channel):
             await self._safe_reply(
                 message,
                 "You're asking questions too quickly. Please wait a minute and try again.",
+                link_preview_options=_HTML_LINK_PREVIEW_DISABLED,
+            )
+            return
+
+        if (quick_reply := match_friendly_greeting(question) or match_vague_catalog_query(question)):
+            await self._safe_reply(
+                message,
+                quick_reply,
                 link_preview_options=_HTML_LINK_PREVIEW_DISABLED,
             )
             return
