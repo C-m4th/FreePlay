@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
 from typing import Any
 
@@ -50,7 +50,7 @@ from app.channels.base import (
 from app.channels.formatting import (
     escape_telegram_html,
     format_telegram_alert,
-    format_telegram_latest,
+    format_telegram_game_list_parts,
     format_telegram_qa_reply,
     match_friendly_greeting,
     match_vague_catalog_query,
@@ -587,13 +587,36 @@ class TelegramChannel(Channel):
             message, reply, link_preview_options=_HTML_LINK_PREVIEW_DISABLED
         )
 
+    async def _send_html_parts(self, message: Any, parts: Sequence[str]) -> bool:
+        """Send multi-part HTML replies sequentially, stopping cleanly if a later part fails."""
+        pause_seconds = self._settings.telegram_split_pause_seconds
+        total_parts = len(parts)
+        for index, part in enumerate(parts, start=1):
+            if index > 1 and pause_seconds > 0:
+                await self._sleep(pause_seconds)
+            ok = await self._safe_reply(
+                message,
+                part,
+                parse_mode=ParseMode.HTML,
+                link_preview_options=_HTML_LINK_PREVIEW_DISABLED,
+            )
+            if not ok:
+                if total_parts > 1:
+                    logger.warning(
+                        "Telegram multi-part reply stopped at part %d of %d after retry.",
+                        index,
+                        total_parts,
+                    )
+                return False
+        return True
+
     async def _reply_game_list(
         self,
         message: Any,
         *,
         store_slug: str | None,
     ) -> None:
-        """Query active games for an optional store slug and send a shared formatted list."""
+        """Query active games for an optional store slug and send shared formatted list part(s)."""
         list_cap = self._settings.telegram_list_max_items
         with session_scope(self._session_factory) as session:
             games, total = GameRepository.list_games(
@@ -602,18 +625,13 @@ class TelegramChannel(Channel):
                 active_only=True,
                 limit=list_cap,
             )
-            rendered = format_telegram_latest(
+            parts = format_telegram_game_list_parts(
                 games,
                 total=total,
                 store_slug=store_slug,
                 max_items=list_cap,
             )
-        await self._safe_reply(
-            message,
-            rendered,
-            parse_mode=ParseMode.HTML,
-            link_preview_options=_HTML_LINK_PREVIEW_DISABLED,
-        )
+        await self._send_html_parts(message, parts)
 
     async def handle_latest(
         self,

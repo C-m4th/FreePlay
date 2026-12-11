@@ -36,6 +36,22 @@ from app.models.game import Game
 GAMERPOWER_ATTRIBUTION_URL = "https://www.gamerpower.com"
 LATEST_MAX_GAMES = 5
 TELEGRAM_LIST_DEFAULT_MAX_ITEMS = 6
+TELEGRAM_LIST_SPLIT_BUDGET = 3900
+TELEGRAM_LIST_MAX_PARTS = 3
+TELEGRAM_LIST_HARD_LIMIT = 4096
+
+_TELEGRAM_SUMMARY_LADDER: tuple[tuple[int, int], ...] = (
+    (1500, 120),
+    (1000, 110),
+    (700, 100),
+    (450, 90),
+    (250, 90),
+    (140, 80),
+    (70, 70),
+    (30, 60),
+    (0, 60),
+    (0, 40),
+)
 
 # Official platform character limits with conservative safety headroom.
 TELEGRAM_CAPTION_MAX_VISIBLE = 1000  # Telegram Bot API limit: 1024
@@ -293,67 +309,137 @@ def telegram_showing_note(total: int, shown: int, store_slug: str | None) -> str
     return f"Showing {shown} of {total} active free PC game giveaways."
 
 
-def _render_telegram_game_list(
+def _pack_telegram_blocks(
+    header: str,
+    blocks: Sequence[str],
+    tail_parts: Sequence[str],
+    *,
+    split_budget: int,
+    max_parts: int,
+) -> list[str] | None:
+    """Greedily pack atomic header/game blocks + final tail within budget & max_parts."""
+    parts: list[str] = []
+    current_segments: list[str] = [header]
+
+    for block in blocks:
+        candidate = "\n\n".join([*current_segments, block])
+        if telegram_visible_length(candidate) <= split_budget:
+            current_segments.append(block)
+            continue
+        if len(current_segments) == 1 and current_segments[0] == header:
+            return None
+        if not current_segments or telegram_visible_length(block) > split_budget:
+            return None
+        parts.append("\n\n".join(current_segments))
+        current_segments = [block]
+
+    if current_segments:
+        parts.append("\n\n".join(current_segments))
+
+    tail_text = "\n\n".join(part for part in tail_parts if part)
+    if tail_text:
+        combined_last = f"{parts[-1]}\n\n{tail_text}"
+        if telegram_visible_length(combined_last) <= split_budget:
+            parts[-1] = combined_last
+        elif len(parts) < max_parts and telegram_visible_length(tail_text) <= split_budget:
+            parts.append(tail_text)
+        else:
+            return None
+
+    if len(parts) > max_parts:
+        return None
+    return parts
+
+
+def _build_telegram_item_blocks(
+    selected: Sequence[Game],
+    *,
+    snippet_cap: int,
+    title_cap: int,
+) -> tuple[list[str], bool]:
+    """Build atomic Telegram HTML blocks per game without splitting inside tags or entities."""
+    blocks: list[str] = []
+    has_ai_summary = False
+    for idx, game in enumerate(selected, start=1):
+        title, summary, _tags, _platform, expiry, worth, store_name, is_fb, _disc = (
+            _resolve_card_fields(game)
+        )
+        if snippet_cap > 0 and summary and not is_fb:
+            has_ai_summary = True
+        short_title = escape_telegram_html(_truncate_plain(title, title_cap))
+        worth_note = f" ({escape_telegram_html(worth)})" if worth else ""
+        lines = [
+            f"<b>{idx}. {short_title}</b> — {escape_telegram_html(store_name)}{worth_note}",
+            f"Ends: {escape_telegram_html(_truncate_plain(expiry, 50))}",
+        ]
+        if snippet_cap > 0 and summary:
+            lines.append(escape_telegram_html(_truncate_plain(summary, snippet_cap)))
+        if is_safe_https_url(game.claim_url):
+            safe_claim = escape_telegram_html(game.claim_url.strip())
+            lines.append(f'<a href="{safe_claim}">Claim Now</a> | {_telegram_source_line(game)}')
+        else:
+            lines.append(f"Claim link unavailable | {_telegram_source_line(game)}")
+        blocks.append("\n".join(lines))
+    return blocks, has_ai_summary
+
+
+def format_telegram_game_list_parts(
     games: Sequence[Game],
     *,
     total: int | None = None,
     store_slug: str | None = None,
     max_items: int = TELEGRAM_LIST_DEFAULT_MAX_ITEMS,
-) -> str:
-    """Shared Telegram HTML game-list renderer used by /latest, store commands, and DM catalog Q&A."""
+    split_budget: int = TELEGRAM_LIST_SPLIT_BUDGET,
+    max_parts: int = TELEGRAM_LIST_MAX_PARTS,
+) -> list[str]:
+    """Format a Telegram game list as 1..3 HTML messages packed on whole-game boundaries."""
     selected = list(games)[:max_items]
     resolved_total = len(games) if total is None else total
     if resolved_total <= 0 or not selected:
         if store_slug:
             empty_msg = escape_telegram_html(catalog_zero_match_message(store_slug))
             template_footer = f"<i>{escape_telegram_html(TEMPLATE_DISCLAIMER)}</i>"
-            return f"{empty_msg}\n\n{template_footer}"
-        return "No active free PC game giveaways are listed right now. Please check back later."
+            return [f"{empty_msg}\n\n{template_footer}"]
+        return ["No active free PC game giveaways are listed right now. Please check back later."]
 
     header = f"<b>{escape_telegram_html(catalog_header(resolved_total, store_slug))}</b>"
     more = telegram_showing_note(resolved_total, len(selected), store_slug)
 
-    def _build_entries(snippet_cap: int) -> str:
-        blocks: list[str] = []
-        has_ai_summary = False
-        for idx, game in enumerate(selected, start=1):
-            if not is_safe_https_url(game.claim_url):
-                continue
-            title, summary, _tags, _platform, expiry, worth, store_name, is_fb, _disc = (
-                _resolve_card_fields(game)
-            )
-            if snippet_cap > 0 and summary and not is_fb:
-                has_ai_summary = True
-            short_title = escape_telegram_html(_truncate_plain(title, 90))
-            worth_note = f" ({escape_telegram_html(worth)})" if worth else ""
-            lines = [
-                f"<b>{idx}. {short_title}</b> — {escape_telegram_html(store_name)}{worth_note}",
-                f"Ends: {escape_telegram_html(_truncate_plain(expiry, 50))}",
-            ]
-            if snippet_cap > 0 and summary:
-                lines.append(escape_telegram_html(_truncate_plain(summary, snippet_cap)))
-            safe_claim = escape_telegram_html(game.claim_url.strip())
-            lines.append(f'<a href="{safe_claim}">Claim Now</a> | {_telegram_source_line(game)}')
-            blocks.append("\n".join(lines))
-        if not blocks:
-            if store_slug:
-                empty_msg = escape_telegram_html(catalog_zero_match_message(store_slug))
-                template_footer = f"<i>{escape_telegram_html(TEMPLATE_DISCLAIMER)}</i>"
-                return f"{empty_msg}\n\n{template_footer}"
-            return "No active free PC game giveaways are listed right now. Please check back later."
+    for snippet_cap, title_cap in _TELEGRAM_SUMMARY_LADDER:
+        blocks, has_ai_summary = _build_telegram_item_blocks(
+            selected,
+            snippet_cap=snippet_cap,
+            title_cap=title_cap,
+        )
         footer_disclaimer = disclaimer_for(not has_ai_summary)
-        footer = f"<i>{escape_telegram_html(footer_disclaimer)}</i>"
-        parts = [header, "\n\n".join(blocks)]
+        tail_parts: list[str] = []
         if more:
-            parts.append(escape_telegram_html(more))
-        parts.append(footer)
-        return "\n\n".join(parts)
+            tail_parts.append(escape_telegram_html(more))
+        tail_parts.append(f"<i>{escape_telegram_html(footer_disclaimer)}</i>")
+        packed = _pack_telegram_blocks(
+            header,
+            blocks,
+            tail_parts,
+            split_budget=split_budget,
+            max_parts=max_parts,
+        )
+        if packed is not None:
+            return packed
 
-    for cap in (160, 80, 30, 0):
-        candidate = _build_entries(cap)
-        if telegram_visible_length(candidate) <= TELEGRAM_MESSAGE_MAX_VISIBLE:
-            return candidate
-    return _truncate_plain(_build_entries(0), TELEGRAM_MESSAGE_MAX_VISIBLE)
+    blocks, _has_ai = _build_telegram_item_blocks(selected, snippet_cap=0, title_cap=40)
+    tail_parts = []
+    if more:
+        tail_parts.append(escape_telegram_html(more))
+    tail_parts.append(f"<i>{escape_telegram_html(TEMPLATE_DISCLAIMER)}</i>")
+    body = f"{header}\n\n" + "\n\n".join(blocks)
+    tail_text = "\n\n".join(tail_parts)
+    if max_parts >= 2:
+        return [
+            _truncate_plain(body, split_budget),
+            _truncate_plain(tail_text, split_budget),
+        ]
+    overhead = telegram_visible_length(f"\n\n{tail_text}")
+    return [f"{_truncate_plain(body, max(0, split_budget - overhead))}\n\n{tail_text}"]
 
 
 def format_telegram_latest(
@@ -363,13 +449,15 @@ def format_telegram_latest(
     store_slug: str | None = None,
     max_items: int = TELEGRAM_LIST_DEFAULT_MAX_ITEMS,
 ) -> str:
-    """Format active giveaways for Telegram `/latest` and store commands within 4096 visible chars."""
-    return _render_telegram_game_list(
+    """Format active giveaways as a single Telegram HTML message (<=4000 visible chars)."""
+    return format_telegram_game_list_parts(
         games,
         total=total,
         store_slug=store_slug,
         max_items=max_items,
-    )
+        split_budget=TELEGRAM_MESSAGE_MAX_VISIBLE,
+        max_parts=1,
+    )[0]
 
 
 def _strip_trailing_disclaimer(text: str, disclaimer: str) -> str:
@@ -645,7 +733,7 @@ def format_telegram_catalog_reply(
     max_items: int = TELEGRAM_LIST_DEFAULT_MAX_ITEMS,
 ) -> str:
     """Format a deterministic catalog listing for Telegram HTML without calling Gemini."""
-    return _render_telegram_game_list(
+    return format_telegram_latest(
         games,
         total=total,
         store_slug=store_slug,

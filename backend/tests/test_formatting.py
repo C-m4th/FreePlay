@@ -2,6 +2,7 @@
 
 import re
 from datetime import UTC, datetime
+from html.parser import HTMLParser
 
 import pytest
 
@@ -15,6 +16,8 @@ from app.channels.formatting import (
     LATEST_MAX_GAMES,
     TELEGRAM_CAPTION_MAX_VISIBLE,
     TELEGRAM_LIST_DEFAULT_MAX_ITEMS,
+    TELEGRAM_LIST_HARD_LIMIT,
+    TELEGRAM_LIST_SPLIT_BUDGET,
     TELEGRAM_MESSAGE_MAX_VISIBLE,
     format_discord_catalog_reply,
     format_discord_embed,
@@ -22,6 +25,7 @@ from app.channels.formatting import (
     format_discord_qa_reply,
     format_telegram_alert,
     format_telegram_catalog_reply,
+    format_telegram_game_list_parts,
     format_telegram_latest,
     format_telegram_qa_reply,
     is_gamerpower_attributed,
@@ -491,3 +495,75 @@ def test_catalog_reply_formatters_cap_at_five_and_use_template_footer() -> None:
     assert AI_DISCLAIMER in tg_ai
     assert TEMPLATE_DISCLAIMER not in tg_ai
     assert detect_catalog_intent("epicgames") == detect_catalog_intent("epic")
+
+
+class _TagBalanceParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.stack: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.stack.append(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        assert self.stack and self.stack[-1] == tag, f"Unbalanced tag </{tag}> vs {self.stack}"
+        self.stack.pop()
+
+
+def test_telegram_game_list_parts_greedy_pack_preserves_whole_items_and_html() -> None:
+    """6 long-summary games pack greedily into 2-3 balanced HTML parts <= 3900 visible chars."""
+    long_games = [
+        _make_game(
+            id=idx,
+            title=f"Long <Quest> & Game {idx}",
+            normalized_title=f"long quest game {idx}",
+            store="steam",
+            source="gamerpower",
+            claim_url=f"https://www.gamerpower.com/open/long-quest-{idx}",
+            ai_summary=f"Overview #{idx} & details: " + ("Action-packed tactical gameplay. " * 38),
+            ai_is_fallback=False,
+        )
+        for idx in range(1, 7)
+    ]
+
+    parts = format_telegram_game_list_parts(long_games, total=8, store_slug="steam")
+    assert 2 <= len(parts) <= 3
+    for part in parts:
+        assert telegram_visible_length(part) <= TELEGRAM_LIST_SPLIT_BUDGET
+        assert telegram_visible_length(part) <= TELEGRAM_LIST_HARD_LIMIT
+        parser = _TagBalanceParser()
+        parser.feed(part)
+        parser.close()
+        assert parser.stack == []
+
+    joined = "\n".join(parts)
+    assert joined.count(f'<a href="{GAMERPOWER_ATTRIBUTION_URL}">GamerPower</a>') == 6
+    assert "Showing 6 of 8 active Steam giveaways." in parts[-1]
+    assert AI_DISCLAIMER in parts[-1]
+    for earlier in parts[:-1]:
+        assert "Showing 6 of 8" not in earlier
+        assert AI_DISCLAIMER not in earlier
+
+    positions = [joined.index(f"{idx}. Long &lt;Quest&gt; &amp; Game {idx}") for idx in range(1, 7)]
+    assert positions == sorted(positions)
+
+    # Even extreme 2500-char summaries pack within 3 parts without dropping any item or attribution.
+    extreme_games = [
+        _make_game(
+            id=idx,
+            title=f"Extreme Title {idx}",
+            normalized_title=f"extreme title {idx}",
+            source="gamerpower",
+            claim_url=f"https://www.gamerpower.com/open/extreme-{idx}",
+            ai_summary="Very long sentence without spoilers. " * 80,
+            ai_is_fallback=False,
+        )
+        for idx in range(1, 7)
+    ]
+    extreme_parts = format_telegram_game_list_parts(extreme_games, total=6)
+    assert len(extreme_parts) <= 3
+    extreme_joined = "\n".join(extreme_parts)
+    assert extreme_joined.count(f'<a href="{GAMERPOWER_ATTRIBUTION_URL}">GamerPower</a>') == 6
+    for idx in range(1, 7):
+        assert f"{idx}. Extreme Title {idx}" in extreme_joined
+    assert TEMPLATE_DISCLAIMER in extreme_parts[-1] or AI_DISCLAIMER in extreme_parts[-1]

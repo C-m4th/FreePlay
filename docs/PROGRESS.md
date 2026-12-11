@@ -3,7 +3,7 @@
 > Updated by the agent at the end of every phase. Treat this file as the project's memory.
 
 ## Current status
-- Current phase: Phase 3 — Telegram + Discord + Dispatcher (**Step 8e in progress (Item 3/7); Step 9 still paused awaiting final live DM re-test**)
+- Current phase: Phase 3 — Telegram + Discord + Dispatcher (**Step 8e in progress (Item 4/7); Step 9 still paused awaiting final live DM re-test**)
 - Last completed gate: Phase 2 verified (`phase-2-done`, 227/227 offline tests passing, live `gemini-3.5-flash-lite` smoke test passed)
 - Last git tag: `phase-2-done`
 
@@ -80,7 +80,8 @@
   - **Step 8d-5 (`64603eb`, `test(qa)`):** Added `backend/tests/test_qa_catalog_regression.py` (30-game fixture across 7 stores + 0 GOG games, asserting every Step 8d utterance across `GroundedQA`, Telegram DM, Discord `/ask`, `/latest steam`, `/latest gog`, `<active_catalog_index>`, and count post-check) and added 10 regression cases (`catalog_regression` + `feedback_regression`, 45 total cases) to `scripts/eval_ai.py`.
   - **Step 8e-1 (`0285704`, `feat(telegram)`):** Added `/steam`, `/epicgames`, and `/gog` handlers (verified PTB `CommandHandler` lowercases commands and matches `command_parts[0].lower()` case-insensitively on `/Steam`, `/EpicGames`, `/GOG`), widened `epicgames` matching in `catalog_intent.py`, unified `_render_telegram_game_list` in `formatting.py`, and routed `/latest [store]`, `/steam`, `/epicgames`, `/gog`, and typed DM store queries through `TelegramChannel._reply_game_list` + `canonicalize_store_filter` so all three paths return identical results and store-specific empty messages (`"There are currently no active <Store> giveaways in FreePlay."`); also fixed `end_date` clock expiry in `tests/test_scheduler_and_expiry.py`.
   - **Step 8e-2 (`b5c412e`, `feat(telegram)`):** Added `TELEGRAM_BOT_COMMANDS` (exact 8 lowercase commands: `start`, `help`, `latest`, `steam`, `epicgames`, `gog`, `subscribe`, `unsubscribe`) and `_register_bot_commands()` in `TelegramChannel.start()` (logs one sanitized warning line and never blocks startup if `setMyCommands` fails); updated `/start` and `/help` replies to list all 7 user commands; added fake-bot tests in `tests/test_telegram_channel.py`.
-  - **Step 8e-3 (`feat(telegram)`):** Added configurable `TELEGRAM_LIST_MAX_ITEMS=6` (`Settings` + `backend/.env.example`), `TELEGRAM_LIST_DEFAULT_MAX_ITEMS = 6` + `telegram_showing_note()` (`Showing {shown} of {total} active ...` when `total > shown`), updated Telegram `/latest`, `/steam`, `/epicgames`, `/gog`, `/start`, `/help`, and typed DM store replies to use `telegram_list_max_items` (keeping Discord untouched at 5); updated/added tests in `test_formatting.py`, `test_telegram_channel.py`, and `test_qa_catalog_regression.py`.
+  - **Step 8e-3 (`f22b40a`, `feat(telegram)`):** Added configurable `TELEGRAM_LIST_MAX_ITEMS=6` (`Settings` + `backend/.env.example`), `TELEGRAM_LIST_DEFAULT_MAX_ITEMS = 6` + `telegram_showing_note()` (`Showing {shown} of {total} active ...` when `total > shown`), updated Telegram `/latest`, `/steam`, `/epicgames`, `/gog`, `/start`, `/help`, and typed DM store replies to use `telegram_list_max_items` (keeping Discord untouched at 5); updated/added tests in `test_formatting.py`, `test_telegram_channel.py`, and `test_qa_catalog_regression.py`.
+  - **Step 8e-4 (`feat(telegram)`):** Added configurable `TELEGRAM_SPLIT_PAUSE_SECONDS=0.4` (`Settings` + `backend/.env.example`), `format_telegram_game_list_parts` (`TELEGRAM_LIST_SPLIT_BUDGET=3900`, `TELEGRAM_LIST_MAX_PARTS=3`, whole-item atomic HTML packing, progressive summary-shortening ladder never dropping items/attribution/footer, tail placed once on the final part or in 1 extra part within the 3-part cap), and sequential `_send_html_parts` in `TelegramChannel` (disabled link previews on all parts, pauses between parts, logs 1 sanitized line and stops without resending if a later part fails after retry); added tests in `test_formatting.py` and `test_telegram_channel.py`.
 - **Tests / evidence:**
   - Step 1 (`6697b57`): `pip check` clean, `py_compile` clean, full offline suite **230 passed** (`16.46s`).
   - Step 2 (`0c9b6cc`): `py_compile` clean, full offline suite **237 passed** (`15.38s`).
@@ -105,7 +106,8 @@
   - Step 8d-5 (`64603eb`): `ruff check` **0 errors** on new/changed Python files; full offline suite **310 passed** (`21.33s`, including `test_eval_script.py` offline benchmark at 45 total cases).
   - Step 8e-1 (`0285704`): `ruff check` **0 errors** on all touched files; full offline suite **311 passed** (`21.07s`).
   - Step 8e-2 (`b5c412e`): `ruff check` **0 errors** on all touched files; full offline suite **312 passed** (`18.98s`).
-  - Step 8e-3: `ruff check` **0 errors** on all touched files; full offline suite **313 passed** (`18.70s`).
+  - Step 8e-3 (`f22b40a`): `ruff check` **0 errors** on all touched files; full offline suite **313 passed** (`18.70s`).
+  - Step 8e-4: `ruff check` **0 errors** on all touched files; full offline suite **315 passed** (`19.13s`).
 - **Source Attribution & Terms Compliance (all 3 permitted sources):**
   - **Alert URL Rule:** `claim_url` plus one static attribution link owned by the deterministic formatter (`https://www.gamerpower.com` when `game.source == "gamerpower"` or when `game.source == "rss"` originates from a `gamerpower.com` feed, determined strictly from stored metadata); AI/LLM output remains strictly limited to `claim_url`.
   - **1. GamerPower API (`https://www.gamerpower.com/api-read`):**

@@ -881,3 +881,73 @@ async def test_telegram_list_size_configurable_cap_and_showing_note(
     up_help = _make_update(chat_id=777020)
     await custom_ch.handle_help(up_help, SimpleNamespace(args=[]))
     assert "up to 2 active free PC game giveaways" in up_help.effective_message.replies[0]["text"]
+
+
+async def test_telegram_multipart_send_pauses_and_stops_cleanly_on_part_failure(
+    ai_settings: Settings,
+    db_engine: Engine,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Multi-part lists send with pauses & disabled previews, and stop cleanly if part 2 fails."""
+    session_factory = create_session_factory(db_engine)
+    with session_factory() as session:
+        for i in range(1, 7):
+            make_game(
+                session,
+                source_id=f"split-{i}",
+                title=f"Split Saga {i}",
+                normalized_title=f"split saga {i}",
+                store="steam",
+                claim_url=f"https://www.gamerpower.com/open/split-saga-{i}",
+                ai_summary=f"Part check #{i}: " + ("Deep tactical storytelling and exploration. " * 26),
+                ai_is_fallback=False,
+            )
+
+    sleeps: list[float] = []
+
+    async def _record_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    settings = _tg_settings(ai_settings).model_copy(update={"telegram_split_pause_seconds": 0.4})
+    channel = TelegramChannel(
+        settings,
+        session_factory=session_factory,
+        sleep=_record_sleep,
+        reply_retry_delay_seconds=0.05,
+    )
+    up_ok = _make_update(chat_id=777030)
+    await channel.handle_steam(up_ok, SimpleNamespace(args=[]))
+    replies = up_ok.effective_message.replies
+    assert 2 <= len(replies) <= 3
+    assert all(r["link_preview_options"] == LinkPreviewOptions(is_disabled=True) for r in replies)
+    assert all(r["parse_mode"] == ParseMode.HTML for r in replies)
+    assert sleeps == [0.4] * (len(replies) - 1)
+
+    # Part 2 fails both attempts (initial + retry) -> logs 1 sanitized line and does not send part 3 or resend part 1.
+    class _Part2FailingMsg:
+        def __init__(self) -> None:
+            self.sent_parts: list[str] = []
+            self.attempts = 0
+
+        async def reply_text(self, text: str, **_kwargs: Any) -> None:
+            self.attempts += 1
+            if self.attempts >= 2:
+                raise TimedOut("https://api.telegram.org/bot12345:SECRET/sendMessage timeout")
+            self.sent_parts.append(text)
+
+    msg_fail = _Part2FailingMsg()
+    ch2 = TelegramChannel(
+        settings,
+        session_factory=session_factory,
+        sleep=_record_sleep,
+        reply_retry_delay_seconds=0.0,
+    )
+    with caplog.at_level(logging.WARNING, logger="freeplay"):
+        ok = await ch2._send_html_parts(msg_fail, ["<b>Part 1</b>", "<b>Part 2</b>", "<b>Part 3</b>"])
+
+    assert ok is False
+    assert msg_fail.sent_parts == ["<b>Part 1</b>"]
+    assert msg_fail.attempts == 3  # 1 for part 1, then 2 for part 2 (retry once), 0 for part 3
+    stop_warnings = [r for r in caplog.records if "multi-part reply stopped at part 2 of 3" in r.getMessage()]
+    assert len(stop_warnings) == 1
+    assert "SECRET" not in caplog.text
