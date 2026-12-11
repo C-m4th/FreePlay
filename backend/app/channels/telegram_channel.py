@@ -630,6 +630,8 @@ class TelegramChannel(Channel):
                 total=total,
                 store_slug=store_slug,
                 max_items=list_cap,
+                channel_id=self._settings.telegram_channel_id,
+                channel_url=self._settings.telegram_channel_url,
             )
         await self._send_html_parts(message, parts)
 

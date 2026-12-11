@@ -951,3 +951,43 @@ async def test_telegram_multipart_send_pauses_and_stops_cleanly_on_part_failure(
     stop_warnings = [r for r in caplog.records if "multi-part reply stopped at part 2 of 3" in r.getMessage()]
     assert len(stop_warnings) == 1
     assert "SECRET" not in caplog.text
+
+
+async def test_telegram_lists_include_config_channel_footer_and_fallback(
+    ai_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """/latest, /steam, /gog, and DM store queries include config-only FreePlay Alerts footer."""
+    session_factory = create_session_factory(db_engine)
+    with session_factory() as session:
+        make_game(
+            session,
+            source_id="ftr-1",
+            title="Footer Test Game",
+            normalized_title="footer test game",
+            store="steam",
+            claim_url="https://www.gamerpower.com/open/ftr-1",
+        )
+
+    linked_settings = _tg_settings(ai_settings).model_copy(
+        update={"telegram_channel_id": "@FreePlayAlerts"}
+    )
+    ch_linked = TelegramChannel(linked_settings, session_factory=session_factory)
+    ctx = SimpleNamespace(args=[])
+
+    up_steam = _make_update(chat_id=777040)
+    await ch_linked.handle_steam(up_steam, ctx)
+    steam_text = up_steam.effective_message.replies[0]["text"]
+    assert '<a href="https://t.me/FreePlayAlerts">FreePlay Alerts</a>' in steam_text
+    assert TEMPLATE_DISCLAIMER in steam_text
+
+    # Numeric ID with no URL falls back cleanly without any <a> tag in footer.
+    plain_settings = _tg_settings(ai_settings).model_copy(
+        update={"telegram_channel_id": "-1001999888777", "telegram_channel_url": None}
+    )
+    ch_plain = TelegramChannel(plain_settings, session_factory=session_factory)
+    up_gog = _make_update(chat_id=777040)
+    await ch_plain.handle_gog(up_gog, ctx)
+    gog_text = up_gog.effective_message.replies[0]["text"]
+    assert "For more details, please check the 'FreePlay Alerts' channel." in gog_text
+    assert "<a " not in gog_text

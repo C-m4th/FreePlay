@@ -31,6 +31,7 @@ from app.channels.formatting import (
     is_gamerpower_attributed,
     match_friendly_greeting,
     match_vague_catalog_query,
+    resolve_telegram_channel_url,
     telegram_visible_length,
 )
 from app.models import Game, compute_url_hash
@@ -567,3 +568,80 @@ def test_telegram_game_list_parts_greedy_pack_preserves_whole_items_and_html() -
     for idx in range(1, 7):
         assert f"{idx}. Extreme Title {idx}" in extreme_joined
     assert TEMPLATE_DISCLAIMER in extreme_parts[-1] or AI_DISCLAIMER in extreme_parts[-1]
+
+
+def test_telegram_channel_footer_resolution_placement_and_safety() -> None:
+    """Config-only channel footer resolves safely, rejects bad URLs, and lands once at end."""
+    assert resolve_telegram_channel_url("@FreePlayAlerts", None) == "https://t.me/FreePlayAlerts"
+    assert resolve_telegram_channel_url("-1001234567890", None) is None
+    assert (
+        resolve_telegram_channel_url("-1001234567890", "https://t.me/+InviteCode12345")
+        == "https://t.me/+InviteCode12345"
+    )
+    for bad_url in (
+        "http://t.me/FreePlayAlerts",
+        "https://evil.example/FreePlayAlerts",
+        "https://t.me/FreePlayAlerts?extra=1",
+        "javascript:alert(1)",
+        "https://t.me/abc",  # too short for Telegram username
+    ):
+        assert resolve_telegram_channel_url("-1001234567890", bad_url) is None
+
+    # Linked footer appears once on final part of multi-part list.
+    games = [
+        _make_game(
+            id=idx,
+            title=f'Channel Game {idx} <a href="https://evil.com">FreePlay Alerts</a>',
+            normalized_title=f"channel game {idx}",
+            claim_url=f"https://www.gamerpower.com/open/cg-{idx}",
+            ai_summary="Very long tactical exploration text. " * 26,
+            ai_is_fallback=False,
+        )
+        for idx in range(1, 7)
+    ]
+    parts = format_telegram_game_list_parts(
+        games,
+        total=6,
+        channel_id="@FreePlayAlerts",
+        split_budget=3000,
+    )
+    assert 2 <= len(parts) <= 3
+    joined = "\n".join(parts)
+    assert joined.count("For more details, please check the ") == 1
+    assert '<a href="https://t.me/FreePlayAlerts">FreePlay Alerts</a>' in parts[-1]
+    assert "https://evil.com" not in joined
+    for earlier in parts[:-1]:
+        assert "For more details, please check the " not in earlier
+        assert "https://t.me/FreePlayAlerts" not in earlier
+
+    # Spillover: if footer + disclaimer don't fit on part 1, they move into extra final part (<= 3).
+    two_games = [
+        _make_game(
+            id=idx,
+            title=f"Spillover {idx}",
+            normalized_title=f"spillover {idx}",
+            claim_url=f"https://www.gamerpower.com/open/sp-{idx}",
+            ai_summary="Dense prose " * 20,
+            ai_is_fallback=False,
+        )
+        for idx in (1, 2)
+    ]
+    tight_budget = telegram_visible_length(
+        format_telegram_game_list_parts(two_games, total=2, split_budget=3900, max_parts=3)[0]
+    ) - 30
+    spill_parts = format_telegram_game_list_parts(
+        two_games,
+        total=2,
+        channel_id="@FreePlayAlerts",
+        split_budget=tight_budget,
+        max_parts=3,
+    )
+    assert 2 <= len(spill_parts) <= 3
+    assert '<a href="https://t.me/FreePlayAlerts">FreePlay Alerts</a>' in spill_parts[-1]
+    assert "Spillover 1" not in spill_parts[-1]
+
+    # Numeric ID without URL shows exact plain wording without <a> link, even on empty list.
+    empty_plain = format_telegram_latest([], total=0, store_slug="gog", channel_id="-1001234567890")
+    assert "For more details, please check the 'FreePlay Alerts' channel." in empty_plain
+    assert "<a href=" not in empty_plain
+    assert TEMPLATE_DISCLAIMER in empty_plain

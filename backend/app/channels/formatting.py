@@ -67,6 +67,10 @@ DISCORD_MESSAGE_MAX_CHARS = 1950  # Discord message content limit: 2000
 _HTML_TAG_RE = re.compile(r"</?(?:b|i|code|a(?:\s+[^>]*)?)>")
 _PAREN_CONTENT_RE = re.compile(r"\(([^)]+)\)")
 _ATTRIBUTION_URL_RE = re.compile(r"https?://[^\s<>\"')]+", re.IGNORECASE)
+_TELEGRAM_CHANNEL_USERNAME_RE = re.compile(r"^@([A-Za-z][A-Za-z0-9_]{4,31})$")
+_TELEGRAM_CHANNEL_URL_PATH_RE = re.compile(
+    r"^/(?:[A-Za-z][A-Za-z0-9_]{4,31}|\+[A-Za-z0-9_-]{8,64}|joinchat/[A-Za-z0-9_-]{8,64})$"
+)
 _SOURCE_LABELS: dict[str, str] = {
     "gamerpower": "GamerPower",
     "cheapshark": "CheapShark",
@@ -309,15 +313,64 @@ def telegram_showing_note(total: int, shown: int, store_slug: str | None) -> str
     return f"Showing {shown} of {total} active free PC game giveaways."
 
 
+def resolve_telegram_channel_url(
+    channel_id: str | None,
+    channel_url: str | None = None,
+) -> str | None:
+    """Build a safe https://t.me/... URL strictly from configured Telegram channel settings."""
+    raw_id = (channel_id or "").strip()
+    username_match = _TELEGRAM_CHANNEL_USERNAME_RE.match(raw_id)
+    if username_match:
+        return f"https://t.me/{username_match.group(1)}"
+
+    raw_url = (channel_url or "").strip()
+    if not raw_url or any(ch.isspace() for ch in raw_url):
+        return None
+    try:
+        parts = urlsplit(raw_url)
+    except ValueError:
+        return None
+    if (
+        parts.scheme.lower() != "https"
+        or (parts.hostname or "").lower() != "t.me"
+        or parts.port is not None
+        or parts.username
+        or parts.password
+        or parts.query
+        or parts.fragment
+    ):
+        return None
+    if not _TELEGRAM_CHANNEL_URL_PATH_RE.match(parts.path or ""):
+        return None
+    return f"https://t.me{parts.path}"
+
+
+def build_telegram_channel_footer(
+    *,
+    channel_id: str | None = None,
+    channel_url: str | None = None,
+) -> str:
+    """Return the exact FreePlay Alerts channel footer with a static link when valid."""
+    resolved = resolve_telegram_channel_url(channel_id, channel_url)
+    if resolved:
+        safe_url = escape_telegram_html(resolved)
+        return (
+            f"For more details, please check the '<a href=\"{safe_url}\">FreePlay Alerts</a>' "
+            "channel."
+        )
+    return "For more details, please check the 'FreePlay Alerts' channel."
+
+
 def _pack_telegram_blocks(
     header: str,
     blocks: Sequence[str],
-    tail_parts: Sequence[str],
     *,
+    showing_line: str | None,
+    footer_disclaimer_lines: Sequence[str],
     split_budget: int,
     max_parts: int,
 ) -> list[str] | None:
-    """Greedily pack atomic header/game blocks + final tail within budget & max_parts."""
+    """Greedily pack atomic header/game blocks + final footer/disclaimer within budget & max_parts."""
     parts: list[str] = []
     current_segments: list[str] = [header]
 
@@ -336,13 +389,23 @@ def _pack_telegram_blocks(
     if current_segments:
         parts.append("\n\n".join(current_segments))
 
-    tail_text = "\n\n".join(part for part in tail_parts if part)
-    if tail_text:
-        combined_last = f"{parts[-1]}\n\n{tail_text}"
+    spillover_lines: list[str] = []
+    if showing_line:
+        with_showing = f"{parts[-1]}\n\n{showing_line}"
+        if telegram_visible_length(with_showing) <= split_budget:
+            parts[-1] = with_showing
+        else:
+            spillover_lines.append(showing_line)
+
+    footer_block = "\n\n".join(
+        [*spillover_lines, *(line for line in footer_disclaimer_lines if line)]
+    )
+    if footer_block:
+        combined_last = f"{parts[-1]}\n\n{footer_block}"
         if telegram_visible_length(combined_last) <= split_budget:
             parts[-1] = combined_last
-        elif len(parts) < max_parts and telegram_visible_length(tail_text) <= split_budget:
-            parts.append(tail_text)
+        elif len(parts) < max_parts and telegram_visible_length(footer_block) <= split_budget:
+            parts.append(footer_block)
         else:
             return None
 
@@ -391,19 +454,29 @@ def format_telegram_game_list_parts(
     max_items: int = TELEGRAM_LIST_DEFAULT_MAX_ITEMS,
     split_budget: int = TELEGRAM_LIST_SPLIT_BUDGET,
     max_parts: int = TELEGRAM_LIST_MAX_PARTS,
+    channel_id: str | None = None,
+    channel_url: str | None = None,
 ) -> list[str]:
     """Format a Telegram game list as 1..3 HTML messages packed on whole-game boundaries."""
     selected = list(games)[:max_items]
     resolved_total = len(games) if total is None else total
+    channel_footer = build_telegram_channel_footer(
+        channel_id=channel_id,
+        channel_url=channel_url,
+    )
     if resolved_total <= 0 or not selected:
-        if store_slug:
-            empty_msg = escape_telegram_html(catalog_zero_match_message(store_slug))
-            template_footer = f"<i>{escape_telegram_html(TEMPLATE_DISCLAIMER)}</i>"
-            return [f"{empty_msg}\n\n{template_footer}"]
-        return ["No active free PC game giveaways are listed right now. Please check back later."]
+        empty_raw = (
+            catalog_zero_match_message(store_slug)
+            if store_slug
+            else "No active free PC game giveaways are listed right now. Please check back later."
+        )
+        empty_msg = escape_telegram_html(empty_raw)
+        template_footer = f"<i>{escape_telegram_html(TEMPLATE_DISCLAIMER)}</i>"
+        return [f"{empty_msg}\n\n{channel_footer}\n\n{template_footer}"]
 
     header = f"<b>{escape_telegram_html(catalog_header(resolved_total, store_slug))}</b>"
     more = telegram_showing_note(resolved_total, len(selected), store_slug)
+    showing_line = escape_telegram_html(more) if more else None
 
     for snippet_cap, title_cap in _TELEGRAM_SUMMARY_LADDER:
         blocks, has_ai_summary = _build_telegram_item_blocks(
@@ -412,14 +485,12 @@ def format_telegram_game_list_parts(
             title_cap=title_cap,
         )
         footer_disclaimer = disclaimer_for(not has_ai_summary)
-        tail_parts: list[str] = []
-        if more:
-            tail_parts.append(escape_telegram_html(more))
-        tail_parts.append(f"<i>{escape_telegram_html(footer_disclaimer)}</i>")
+        footer_lines = [channel_footer, f"<i>{escape_telegram_html(footer_disclaimer)}</i>"]
         packed = _pack_telegram_blocks(
             header,
             blocks,
-            tail_parts,
+            showing_line=showing_line,
+            footer_disclaimer_lines=footer_lines,
             split_budget=split_budget,
             max_parts=max_parts,
         )
@@ -427,9 +498,7 @@ def format_telegram_game_list_parts(
             return packed
 
     blocks, _has_ai = _build_telegram_item_blocks(selected, snippet_cap=0, title_cap=40)
-    tail_parts = []
-    if more:
-        tail_parts.append(escape_telegram_html(more))
+    tail_parts = [part for part in (showing_line, channel_footer) if part]
     tail_parts.append(f"<i>{escape_telegram_html(TEMPLATE_DISCLAIMER)}</i>")
     body = f"{header}\n\n" + "\n\n".join(blocks)
     tail_text = "\n\n".join(tail_parts)
@@ -448,6 +517,8 @@ def format_telegram_latest(
     total: int | None = None,
     store_slug: str | None = None,
     max_items: int = TELEGRAM_LIST_DEFAULT_MAX_ITEMS,
+    channel_id: str | None = None,
+    channel_url: str | None = None,
 ) -> str:
     """Format active giveaways as a single Telegram HTML message (<=4000 visible chars)."""
     return format_telegram_game_list_parts(
@@ -457,6 +528,8 @@ def format_telegram_latest(
         max_items=max_items,
         split_budget=TELEGRAM_MESSAGE_MAX_VISIBLE,
         max_parts=1,
+        channel_id=channel_id,
+        channel_url=channel_url,
     )[0]
 
 
@@ -731,6 +804,8 @@ def format_telegram_catalog_reply(
     *,
     store_slug: str | None,
     max_items: int = TELEGRAM_LIST_DEFAULT_MAX_ITEMS,
+    channel_id: str | None = None,
+    channel_url: str | None = None,
 ) -> str:
     """Format a deterministic catalog listing for Telegram HTML without calling Gemini."""
     return format_telegram_latest(
@@ -738,6 +813,8 @@ def format_telegram_catalog_reply(
         total=total,
         store_slug=store_slug,
         max_items=max_items,
+        channel_id=channel_id,
+        channel_url=channel_url,
     )
 
 
