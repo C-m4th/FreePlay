@@ -3,7 +3,7 @@
 > Updated by the agent at the end of every phase. Treat this file as the project's memory.
 
 ## Current status
-- Current phase: Phase 3 — Telegram + Discord + Dispatcher (**Step 8e in progress (Item 6/7); Step 9 still paused awaiting final live DM re-test**)
+- Current phase: Phase 3 — Telegram + Discord + Dispatcher (**Step 8e complete (7/7); Step 9 paused awaiting user's live Telegram DM re-test**)
 - Last completed gate: Phase 2 verified (`phase-2-done`, 227/227 offline tests passing, live `gemini-3.5-flash-lite` smoke test passed)
 - Last git tag: `phase-2-done`
 
@@ -83,7 +83,8 @@
   - **Step 8e-3 (`f22b40a`, `feat(telegram)`):** Added configurable `TELEGRAM_LIST_MAX_ITEMS=6` (`Settings` + `backend/.env.example`), `TELEGRAM_LIST_DEFAULT_MAX_ITEMS = 6` + `telegram_showing_note()` (`Showing {shown} of {total} active ...` when `total > shown`), updated Telegram `/latest`, `/steam`, `/epicgames`, `/gog`, `/start`, `/help`, and typed DM store replies to use `telegram_list_max_items` (keeping Discord untouched at 5); updated/added tests in `test_formatting.py`, `test_telegram_channel.py`, and `test_qa_catalog_regression.py`.
   - **Step 8e-4 (`95f3185`, `feat(telegram)`):** Added configurable `TELEGRAM_SPLIT_PAUSE_SECONDS=0.4` (`Settings` + `backend/.env.example`), `format_telegram_game_list_parts` (`TELEGRAM_LIST_SPLIT_BUDGET=3900`, `TELEGRAM_LIST_MAX_PARTS=3`, whole-item atomic HTML packing, progressive summary-shortening ladder never dropping items/attribution/footer, tail placed once on the final part or in 1 extra part within the 3-part cap), and sequential `_send_html_parts` in `TelegramChannel` (disabled link previews on all parts, pauses between parts, logs 1 sanitized line and stops without resending if a later part fails after retry); added tests in `test_formatting.py` and `test_telegram_channel.py`.
   - **Step 8e-5 (`3a32b74`, `feat(telegram)`):** Added `TELEGRAM_CHANNEL_URL` (`Settings` + `backend/.env.example`), `resolve_telegram_channel_url` (validates `^@[A-Za-z][A-Za-z0-9_]{4,31}$` or strict `https://t.me/...` without query/fragment/credentials), and `build_telegram_channel_footer` (`"For more details, please check the '<a href=\"...\">FreePlay Alerts</a>' channel."` or plain fallback without link). Appears once at the end of the final message (or 1 extra final part within max 3) under every Telegram list (`/latest`, `/steam`, `/epicgames`, `/gog`, typed DM catalog queries, and empty lists), followed by the three-tier disclaimer (`AI_DISCLAIMER` only when AI summary text is actually shown, else `TEMPLATE_DISCLAIMER`); added tests in `test_formatting.py` and `test_telegram_channel.py`.
-  - **Step 8e-6 (`docs(telegram)`):** Updated `backend/app/channels/formatting.py` docstring, `README.md`, and `docs/PROGRESS.md` (Alert & List URL Rule + Decisions Register) to state explicitly that the only URLs allowed in alerts and game lists are each game's stored `claim_url` plus formatter-owned static links (GamerPower attribution and the config-derived `FreePlay Alerts` channel link).
+  - **Step 8e-6 (`a88dabd`, `docs(telegram)`):** Updated `backend/app/channels/formatting.py` docstring, `README.md`, and `docs/PROGRESS.md` (Alert & List URL Rule + Decisions Register) to state explicitly that the only URLs allowed in alerts and game lists are each game's stored `claim_url` plus formatter-owned static links (GamerPower attribution and the config-derived `FreePlay Alerts` channel link).
+  - **Step 8e-7 (`test(telegram)`):** Added `backend/tests/test_telegram_step8e.py` verifying all Step 8e requirements 7(a)–7(g) end-to-end (8/3/0 game list counts, mixed-case `/Steam`/`/EpicGames`/`/GOG`, 2–3-part HTML splitting <= 4096 visible chars with balanced HTML and preserved GamerPower links, channel footer URL resolution & fallback, malicious title injection safety, `setMyCommands` startup sync & isolation, `"free steam"`/`/steam`/`/latest steam` parity, and Discord 5-item cap unchanged).
 - **Tests / evidence:**
   - Step 1 (`6697b57`): `pip check` clean, `py_compile` clean, full offline suite **230 passed** (`16.46s`).
   - Step 2 (`0c9b6cc`): `py_compile` clean, full offline suite **237 passed** (`15.38s`).
@@ -111,7 +112,8 @@
   - Step 8e-3 (`f22b40a`): `ruff check` **0 errors** on all touched files; full offline suite **313 passed** (`18.70s`).
   - Step 8e-4 (`95f3185`): `ruff check` **0 errors** on all touched files; full offline suite **315 passed** (`19.13s`).
   - Step 8e-5 (`3a32b74`): `ruff check` **0 errors** on all touched files; full offline suite **317 passed** (`19.24s`).
-  - Step 8e-6: `ruff check app/channels/formatting.py` **0 errors**; full offline suite **317 passed** (`19.18s`).
+  - Step 8e-6 (`a88dabd`): `ruff check app/channels/formatting.py` **0 errors**; full offline suite **317 passed** (`19.18s`).
+  - Step 8e-7: `ruff check` **0 errors** across all Step 8e files; full offline suite **321 passed** (`19.26s`).
 - **Source Attribution & Terms Compliance (all 3 permitted sources):**
   - **Alert & List URL Rule:** The ONLY URLs permitted in alerts and game lists are: each game's stored `claim_url`, plus formatter-owned static links — `https://www.gamerpower.com` attribution (when `game.source == "gamerpower"` or when `game.source == "rss"` originates from a `gamerpower.com` feed, determined strictly from stored metadata) and the Telegram `FreePlay Alerts` channel footer link (built strictly from valid `TELEGRAM_CHANNEL_ID` `@username` or `TELEGRAM_CHANNEL_URL` `https://t.me/...` configuration). AI and user text remain strictly limited to `claim_url`.
   - **1. GamerPower API (`https://www.gamerpower.com/api-read`):**
