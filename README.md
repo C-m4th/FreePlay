@@ -13,7 +13,7 @@ FreePlay aggregates limited-time free PC game giveaways exclusively from **offic
 
 - **Official Data Sources Only:** GamerPower public API, CheapShark API, and configurable official RSS feeds (`feedparser`).
 - **Zero Scraping & Zero Unofficial Wrappers:** No HTML scraping (`BeautifulSoup`, `Selenium`, `Playwright`, `Scrapy`) and no unofficial WhatsApp emulators (`baileys`, `whatsapp-web.js`).
-- **Mandatory Attribution & Alert URL Rule:** Visible active hyperlink attribution to [GamerPower](https://www.gamerpower.com) wherever GamerPower data is displayed, and CheapShark outbound links routed via `https://www.cheapshark.com/redirect?dealID=...`. Outbound alert URLs are restricted to the stored `claim_url` plus one static attribution link owned by the deterministic formatter (`https://www.gamerpower.com` when `game.source == "gamerpower"` or for RSS items originating from a `gamerpower.com` feed, determined from stored metadata and never from AI output); AI output remains strictly limited to `claim_url`.
+- **Mandatory Attribution & Alert/List URL Rule:** Visible active hyperlink attribution to [GamerPower](https://www.gamerpower.com) wherever GamerPower data is displayed, and CheapShark outbound links routed via `https://www.cheapshark.com/redirect?dealID=...`. The **only** URLs permitted in outbound alerts and game lists are: the stored `claim_url` per game, plus static links owned by the deterministic formatter — GamerPower attribution (`https://www.gamerpower.com` when `game.source == "gamerpower"` or for RSS items from a `gamerpower.com` feed) and the Telegram `FreePlay Alerts` channel link (built strictly from valid `TELEGRAM_CHANNEL_ID` `@username` or `TELEGRAM_CHANNEL_URL` `https://t.me/...` configuration). AI and user text remain strictly limited to `claim_url`.
 - **No Auto-Claiming:** Never claims or purchases games on behalf of users; never links to pirated, cracked, or grey-market keys.
 
 ---
@@ -132,7 +132,7 @@ Run all commands from `backend\` using a **single Uvicorn worker** (never `--wor
    Remove-Variable token
    ```
 2. **Stage A — Telegram First (`ENABLE_TELEGRAM=true`, `ENABLE_DISCORD=false`):**
-   - Start Uvicorn, verify `/health` shows `telegram: "ok"`, and test `/start`, `/help`, `/subscribe steam`, `/latest`, private DM Q&A, and `/unsubscribe`.
+   - Start Uvicorn, verify `/health` shows `telegram: "ok"`, and test `/start`, `/help`, `/latest` (default 6 items via `TELEGRAM_LIST_MAX_ITEMS`, multi-part splitting with `TELEGRAM_SPLIT_PAUSE_SECONDS=0.4` across up to 3 messages, and config-only `FreePlay Alerts` footer from `TELEGRAM_CHANNEL_ID` / `TELEGRAM_CHANNEL_URL`), `/steam`, `/epicgames`, `/gog`, `/subscribe steam`, private DM Q&A, and `/unsubscribe`.
    - Stop Uvicorn (`Ctrl+C`), then run one ingestion + broadcast cycle and inspect SQLite (never prints secrets):
    ```powershell
    .\.venv\Scripts\python.exe ..\scripts\live_ingest_once.py

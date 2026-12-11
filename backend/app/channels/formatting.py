@@ -1,12 +1,16 @@
 """Safe Telegram HTML and Discord Rich Embed formatters for giveaway alerts and replies.
 
-Outbound alert URL rule:
-    Alert messages may contain ONLY the stored ``claim_url`` plus one static
-    attribution link owned by this deterministic formatter
-    (``https://www.gamerpower.com`` when ``game.source == "gamerpower"`` or when
-    ``game.source == "rss"`` and stored feed/claim metadata indicates a
-    ``gamerpower.com`` feed, never from AI output).
-    AI/LLM output remains strictly limited to ``claim_url`` via ``app.ai.guardrails``.
+Outbound alert and game-list URL rule:
+    The ONLY URLs permitted in alerts and game lists are:
+    1. The stored ``claim_url`` per game.
+    2. Static links owned by this deterministic formatter:
+       - ``https://www.gamerpower.com`` attribution (when ``game.source == "gamerpower"``
+         or when ``game.source == "rss"`` and stored feed/claim metadata indicates a
+         ``gamerpower.com`` feed, never from AI output).
+       - The config-derived Telegram ``FreePlay Alerts`` channel footer link
+         (``https://t.me/<name>`` from valid ``TELEGRAM_CHANNEL_ID`` or valid
+         ``TELEGRAM_CHANNEL_URL`` ``https://t.me/...``, never from AI or user text).
+    AI/LLM output remains strictly limited to stored ``claim_url`` via ``app.ai.guardrails``.
 """
 
 import html
