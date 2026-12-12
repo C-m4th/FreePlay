@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     discord_webhook_url: str | None = None
     # Optional dev-only guild ID for instant slash-command sync
     discord_guild_id: str | None = None
+    discord_list_max_items: int = Field(default=5, ge=1, le=20)
 
     # Broadcast dispatcher, flood guard & admin alerts
     broadcast_interval_minutes: int = Field(default=5, ge=1, le=1440)

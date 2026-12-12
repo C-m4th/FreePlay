@@ -183,7 +183,8 @@ async def test_step8e_list_sizes_8_3_0_and_discord_unchanged(
 
         all_games, _ = GameRepository.list_games(session, active_only=True, limit=10)
         dc_embed = format_discord_latest(all_games)
-        assert len(dc_embed.fields) == LATEST_MAX_GAMES == 5
+        assert len([f for f in dc_embed.fields if f.name != "\u200b"]) == LATEST_MAX_GAMES == 5
+        assert dc_embed.fields[-1].value == "Showing 5 of 8 active free PC game giveaways."
 
 
 async def test_step8e_mixed_case_commands_and_identical_store_paths(

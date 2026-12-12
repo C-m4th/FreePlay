@@ -12,7 +12,7 @@ from app.ai.client import GeminiClient
 from app.ai.disclaimer import AI_DISCLAIMER, REFUSAL_DISCLAIMER, TEMPLATE_DISCLAIMER
 from app.ai.qa import GroundedQA
 from app.channels import DiscordChannel, TelegramChannel
-from app.channels.formatting import DISCORD_MESSAGE_MAX_CHARS, telegram_visible_length
+from app.channels.formatting import DISCORD_EMBED_MAX_TOTAL, telegram_visible_length
 from app.core.config import Settings
 from app.core.db import create_session_factory
 from app.core.rate_limit import SlidingWindowRateLimiter
@@ -180,10 +180,10 @@ async def test_30_game_regression_catalog_consistency_and_feedback(
 
         ix = _DiscordInteractionStub()
         await dc.handle_ask(ix, utterance)
-        dc_reply = ix.followup_messages[0]["content"]
-        assert "3 active Epic Games Store giveaways" in dc_reply
-        assert "Strange Antiquities" in dc_reply
-        assert len(dc_reply) <= DISCORD_MESSAGE_MAX_CHARS
+        dc_embed = ix.followup_messages[0]["embed"]
+        assert "3 active Epic Games Store giveaways" in (dc_embed.title or "")
+        assert "Strange Antiquities" in str(dc_embed.to_dict())
+        assert len(dc_embed) <= DISCORD_EMBED_MAX_TOTAL
 
     # 2. All Steam catalog utterances produce identical, exact (7) non-off-topic results.
     steam_utterances = (
@@ -216,10 +216,10 @@ async def test_30_game_regression_catalog_consistency_and_feedback(
 
         ix = _DiscordInteractionStub()
         await dc.handle_ask(ix, utterance)
-        dc_reply = ix.followup_messages[0]["content"]
-        assert "7 active Steam giveaways" in dc_reply
-        assert "...and 2 more, use /latest steam" in dc_reply
-        dc_steam_answers.add(dc_reply)
+        dc_embed = ix.followup_messages[0]["embed"]
+        assert "7 active Steam giveaways" in (dc_embed.title or "")
+        assert dc_embed.fields[-1].value == "Showing 5 of 7 active Steam giveaways."
+        dc_steam_answers.add(str(dc_embed.to_dict()))
 
     assert len(qa_steam_answers) == 1
     assert len(tg_steam_answers) == 1
@@ -244,7 +244,7 @@ async def test_30_game_regression_catalog_consistency_and_feedback(
         await dc.handle_ask(ix, utterance)
         assert (
             "There are currently no active GOG giveaways in FreePlay."
-            in ix.followup_messages[0]["content"]
+            in (ix.followup_messages[0]["embed"].description or "")
         )
 
     # 4. General full-catalog intents ("what's new", "all games") report exact 30.

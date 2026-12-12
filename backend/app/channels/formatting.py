@@ -308,13 +308,18 @@ def format_telegram_alert(game: Game) -> TelegramAlertPayload:
     )
 
 
-def telegram_showing_note(total: int, shown: int, store_slug: str | None) -> str | None:
-    """Return the Telegram 'Showing X of Y active ...' line when more giveaways exist."""
+def list_showing_note(total: int, shown: int, store_slug: str | None) -> str | None:
+    """Return the shared 'Showing X of Y active ...' line when more giveaways exist."""
     if total <= shown:
         return None
     if store_slug:
         return f"Showing {shown} of {total} active {store_display_name(store_slug)} giveaways."
     return f"Showing {shown} of {total} active free PC game giveaways."
+
+
+def telegram_showing_note(total: int, shown: int, store_slug: str | None) -> str | None:
+    """Return the Telegram 'Showing X of Y active ...' line when more giveaways exist."""
+    return list_showing_note(total, shown, store_slug)
 
 
 def resolve_telegram_channel_url(
@@ -642,20 +647,40 @@ def format_discord_embed(
     return embed
 
 
-def format_discord_latest(games: Sequence[Game]) -> discord.Embed:
-    """Build one Discord Rich Embed listing up to 5 active giveaways (`/latest`)."""
-    selected = list(games)[:LATEST_MAX_GAMES]
-    if not selected:
-        return discord.Embed(
-            title="Latest Free PC Game Giveaways",
-            description="No active free PC game giveaways are listed right now. Check back later.",
+def format_discord_latest(
+    games: Sequence[Game],
+    *,
+    total: int | None = None,
+    store_slug: str | None = None,
+    max_items: int = LATEST_MAX_GAMES,
+) -> discord.Embed:
+    """Build one Discord Rich Embed listing active giveaways (`/latest` and store commands)."""
+    selected = list(games)[:max_items]
+    resolved_total = len(games) if total is None else total
+    if resolved_total <= 0 or not selected:
+        empty_title = (
+            f"{store_display_name(store_slug)} Giveaways"
+            if store_slug
+            else "Latest Free PC Game Giveaways"
+        )
+        empty_desc = (
+            catalog_zero_match_message(store_slug)
+            if store_slug
+            else "No active free PC game giveaways are listed right now. Check back later."
+        )
+        empty_embed = discord.Embed(
+            title=empty_title,
+            description=empty_desc,
             color=discord.Color.from_rgb(100, 116, 139),
         )
+        empty_embed.set_footer(text=_truncate_plain(TEMPLATE_DISCLAIMER, DISCORD_FOOTER_LIMIT))
+        return empty_embed
 
     all_ai = all(bool(g.ai_summary and g.ai_summary.strip() and not g.ai_is_fallback) for g in selected)
     disclaimer = disclaimer_for(not all_ai)
+    title_text = catalog_header(resolved_total, store_slug).rstrip(":")
     embed = discord.Embed(
-        title="Latest Free PC Game Giveaways",
+        title=_truncate_plain(escape_discord_text(title_text), DISCORD_TITLE_LIMIT),
         color=discord.Color.from_rgb(34, 197, 94),
     )
     embed.set_footer(text=_truncate_plain(disclaimer, DISCORD_FOOTER_LIMIT))
@@ -686,6 +711,10 @@ def format_discord_latest(games: Sequence[Game]) -> discord.Embed:
             )
         if value:
             embed.add_field(name=field_name, value=value, inline=False)
+
+    showing = list_showing_note(resolved_total, len(selected), store_slug)
+    if showing and len(embed) + len(showing) + 1 <= DISCORD_EMBED_MAX_TOTAL:
+        embed.add_field(name="\u200b", value=showing, inline=False)
 
     return embed
 

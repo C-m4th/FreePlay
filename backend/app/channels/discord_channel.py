@@ -26,8 +26,6 @@ from app.channels.base import (
     SendResult,
 )
 from app.channels.formatting import (
-    LATEST_MAX_GAMES,
-    format_discord_catalog_reply,
     format_discord_embed,
     format_discord_latest,
     format_discord_qa_reply,
@@ -39,6 +37,7 @@ from app.core.db import SessionLocal, session_scope
 from app.core.logging import sanitize_error_message
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.repositories import GameRepository, SubscriberRepository
+from app.ingestion.normalizer import canonicalize_store_filter
 from app.models.game import Game
 
 logger = logging.getLogger("freeplay.channels.discord")
@@ -81,7 +80,7 @@ class _FreePlayDiscordClient(discord.Client):
 
         @self.tree.command(
             name="latest",
-            description="Show up to 5 active free PC game giveaways",
+            description="Show active free PC game giveaways",
         )
         @app_commands.describe(store="Optional store filter (e.g. steam, epic, gog)")
         async def latest_cmd(
@@ -89,6 +88,27 @@ class _FreePlayDiscordClient(discord.Client):
             store: str | None = None,
         ) -> None:
             await self._adapter.handle_latest(interaction, store=store)
+
+        @self.tree.command(
+            name="steam",
+            description="Show active free Steam game giveaways",
+        )
+        async def steam_cmd(interaction: discord.Interaction) -> None:
+            await self._adapter.handle_steam(interaction)
+
+        @self.tree.command(
+            name="epicgames",
+            description="Show active free Epic Games Store giveaways",
+        )
+        async def epicgames_cmd(interaction: discord.Interaction) -> None:
+            await self._adapter.handle_epicgames(interaction)
+
+        @self.tree.command(
+            name="gog",
+            description="Show active free GOG game giveaways",
+        )
+        async def gog_cmd(interaction: discord.Interaction) -> None:
+            await self._adapter.handle_gog(interaction)
 
         @self.tree.command(
             name="subscribe",
@@ -406,21 +426,9 @@ class DiscordChannel(Channel):
             return
 
         if (catalog_intent := detect_catalog_intent(question)) is not None:
-            with session_scope(self._session_factory) as session:
-                games, total = GameRepository.list_games(
-                    session,
-                    store=catalog_intent.store_slug,
-                    active_only=True,
-                    limit=LATEST_MAX_GAMES,
-                )
-                rendered_catalog = format_discord_catalog_reply(
-                    games,
-                    total,
-                    store_slug=catalog_intent.store_slug,
-                )
-            await interaction.followup.send(
-                content=rendered_catalog,
-                allowed_mentions=discord.AllowedMentions.none(),
+            await self._reply_game_list(
+                interaction,
+                store_slug=catalog_intent.store_slug,
             )
             return
 
@@ -443,27 +451,58 @@ class DiscordChannel(Channel):
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
+    async def _reply_game_list(
+        self,
+        interaction: discord.Interaction,
+        *,
+        store_slug: str | None,
+    ) -> None:
+        """Query active games for an optional store slug and send a shared Rich Embed list."""
+        list_cap = self._settings.discord_list_max_items
+        with session_scope(self._session_factory) as session:
+            games, total = GameRepository.list_games(
+                session,
+                store=store_slug,
+                active_only=True,
+                limit=list_cap,
+            )
+            embed = format_discord_latest(
+                games,
+                total=total,
+                store_slug=store_slug,
+                max_items=list_cap,
+            )
+        await interaction.followup.send(
+            embed=embed,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
     async def handle_latest(
         self,
         interaction: discord.Interaction,
         *,
         store: str | None = None,
     ) -> None:
-        """Return up to 5 active giveaways directly from DB (0 Gemini calls)."""
+        """Return active giveaways directly from DB as a Rich Embed (0 Gemini calls)."""
         await interaction.response.defer(thinking=True)
-        with session_scope(self._session_factory) as session:
-            games, _total = GameRepository.list_games(
-                session,
-                store=store,
-                active_only=True,
-                limit=LATEST_MAX_GAMES,
-            )
+        raw_store = store.strip() if store and store.strip() else None
+        store_slug = canonicalize_store_filter(raw_store) if raw_store else None
+        await self._reply_game_list(interaction, store_slug=store_slug)
 
-        embed = format_discord_latest(games)
-        await interaction.followup.send(
-            embed=embed,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+    async def handle_steam(self, interaction: discord.Interaction) -> None:
+        """Return active Steam giveaways directly from DB (0 Gemini calls)."""
+        await interaction.response.defer(thinking=True)
+        await self._reply_game_list(interaction, store_slug="steam")
+
+    async def handle_epicgames(self, interaction: discord.Interaction) -> None:
+        """Return active Epic Games Store giveaways directly from DB (0 Gemini calls)."""
+        await interaction.response.defer(thinking=True)
+        await self._reply_game_list(interaction, store_slug="epic")
+
+    async def handle_gog(self, interaction: discord.Interaction) -> None:
+        """Return active GOG giveaways directly from DB (0 Gemini calls)."""
+        await interaction.response.defer(thinking=True)
+        await self._reply_game_list(interaction, store_slug="gog")
 
     async def handle_subscribe(
         self,

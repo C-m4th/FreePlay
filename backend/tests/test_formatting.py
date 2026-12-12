@@ -306,13 +306,17 @@ def test_latest_formatting_caps_to_six_telegram_and_five_discord() -> None:
     assert GAMERPOWER_ATTRIBUTION_URL in tg_latest
 
     dc_latest = format_discord_latest(games)
-    assert len(dc_latest.fields) == LATEST_MAX_GAMES
+    dc_game_fields = [f for f in dc_latest.fields if f.name != "\u200b"]
+    assert len(dc_game_fields) == LATEST_MAX_GAMES
+    assert dc_latest.fields[-1].value == "Showing 5 of 8 active free PC game giveaways."
     assert len(dc_latest) <= DISCORD_EMBED_MAX_TOTAL
     assert dc_latest.footer.text == AI_DISCLAIMER
 
     assert "No active free PC game giveaways" in format_telegram_latest([])
     empty_dc = format_discord_latest([])
     assert "No active free PC game giveaways" in (empty_dc.description or "")
+    empty_gog = format_discord_latest([], total=0, store_slug="gog")
+    assert empty_gog.description == "There are currently no active GOG giveaways in FreePlay."
 
 
 def test_qa_reply_formatting_filters_urls_escapes_mentions_and_keeps_disclaimer() -> None:

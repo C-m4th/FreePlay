@@ -21,11 +21,7 @@ from app.channels import (
     DiscordChannel,
 )
 from app.channels.discord_channel import _FreePlayDiscordClient
-from app.channels.formatting import (
-    DISCORD_EMBED_MAX_TOTAL,
-    DISCORD_MESSAGE_MAX_CHARS,
-    GAMERPOWER_ATTRIBUTION_URL,
-)
+from app.channels.formatting import DISCORD_EMBED_MAX_TOTAL, GAMERPOWER_ATTRIBUTION_URL
 from app.core.config import Settings
 from app.core.db import create_session_factory
 from app.core.logging import REDACTED_PLACEHOLDER, setup_logging
@@ -395,12 +391,13 @@ async def test_discord_slash_commands_ask_latest_subscribe_unsubscribe(
         rate_limiter=limiter,
     )
 
-    # 1. /latest -> defer first, max 5 fields, 0 Gemini calls, <= 6000 chars
+    # 1. /latest -> defer first, max 5 game fields + Showing note, 0 Gemini calls, <= 6000 chars
     latest_ix = _FakeInteraction()
     await channel.handle_latest(latest_ix)
     assert latest_ix.events == ["defer", "followup.send"]
     latest_embed = latest_ix.followup_messages[0]["embed"]
-    assert len(latest_embed.fields) == 5
+    assert len([f for f in latest_embed.fields if f.name != "\u200b"]) == 5
+    assert latest_embed.fields[-1].value == "Showing 5 of 8 active free PC game giveaways."
     assert len(latest_embed) <= DISCORD_EMBED_MAX_TOTAL
     assert len(fake_sdk.calls) == 0
 
@@ -524,21 +521,22 @@ async def test_discord_ask_catalog_queries_filter_store_and_skip_ai(
 
     ix_steam = _FakeInteraction(user_id=999002)
     await channel.handle_ask(ix_steam, "Free steam games")
-    content = ix_steam.followup_messages[0]["content"]
-    assert "6 active Steam giveaways" in content
-    assert "...and 1 more, use /latest steam" in content
-    assert TEMPLATE_DISCLAIMER in content and AI_DISCLAIMER not in content
-    assert len(content) <= DISCORD_MESSAGE_MAX_CHARS
+    steam_embed = ix_steam.followup_messages[0]["embed"]
+    assert "6 active Steam giveaways" in (steam_embed.title or "")
+    assert steam_embed.fields[-1].value == "Showing 5 of 6 active Steam giveaways."
+    assert steam_embed.footer.text == TEMPLATE_DISCLAIMER
+    assert AI_DISCLAIMER not in str(steam_embed.to_dict())
+    assert len(steam_embed) <= DISCORD_EMBED_MAX_TOTAL
 
     ix_gog = _FakeInteraction(user_id=999002)
     await channel.handle_ask(ix_gog, "Gog games")
-    gog_content = ix_gog.followup_messages[0]["content"]
-    assert "There are currently no active GOG giveaways in FreePlay." in gog_content
-    assert TEMPLATE_DISCLAIMER in gog_content and AI_DISCLAIMER not in gog_content
+    gog_embed = ix_gog.followup_messages[0]["embed"]
+    assert gog_embed.description == "There are currently no active GOG giveaways in FreePlay."
+    assert gog_embed.footer.text == TEMPLATE_DISCLAIMER
 
     ix_new = _FakeInteraction(user_id=999002)
     await channel.handle_ask(ix_new, "what's new")
-    assert "6 active free PC game giveaways" in ix_new.followup_messages[0]["content"]
+    assert "6 active free PC game giveaways" in (ix_new.followup_messages[0]["embed"].title or "")
 
     assert len(fake_sdk.calls) == 0
 
@@ -568,3 +566,99 @@ async def test_discord_ask_feedback_phrases_skip_ai_with_neutral_footer(
         assert "looks off-topic" not in content.lower()
 
     assert len(fake_sdk.calls) == 0
+
+
+async def test_discord_store_commands_and_configurable_list_cap(
+    ai_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """/steam, /epicgames, /gog register in tree (incl. guild sync) and match /latest & /ask."""
+    session_factory = create_session_factory(db_engine)
+    with session_factory() as session:
+        for i in range(1, 8):
+            make_game(
+                session,
+                source_id=f"dc-st-{i}",
+                title=f"Discord Steam {i}",
+                normalized_title=f"discord steam {i}",
+                store="steam",
+                claim_url=f"https://www.gamerpower.com/open/dc-st-{i}",
+            )
+        make_game(
+            session,
+            source_id="dc-ep-1",
+            title="Discord Epic Pick",
+            normalized_title="discord epic pick",
+            store="epic",
+            claim_url="https://www.gamerpower.com/open/dc-ep-1",
+        )
+
+    fake_sdk = FakeSDK(respond('{"status":"answered","answer":"unused","cited_fields":["title"]}'))
+    channel = DiscordChannel(
+        _dc_settings(ai_settings, guild_id="123456789012345678"),
+        session_factory=session_factory,
+        gemini_client=GeminiClient(ai_settings, sdk_client=fake_sdk),
+        rate_limiter=SlidingWindowRateLimiter(max_requests=20, window_seconds=60.0),
+    )
+
+    client = _FreePlayDiscordClient(channel, channel._settings)
+    tree_cmds = {cmd.name for cmd in client.tree.get_commands()}
+    assert {"ask", "latest", "steam", "epicgames", "gog", "subscribe", "unsubscribe"} <= tree_cmds
+    guild_obj = discord.Object(id=123456789012345678)
+    copied_cmds: list[str] = []
+    orig_copy = client.tree.copy_global_to
+
+    def _spy_copy(*, guild: discord.abc.Snowflake) -> None:
+        orig_copy(guild=guild)
+        copied_cmds.extend(cmd.name for cmd in client.tree.get_commands(guild=guild))
+
+    client.tree.copy_global_to = _spy_copy  # type: ignore[method-assign]
+    client.tree.sync = AsyncMock(return_value=[])  # type: ignore[method-assign]
+    await client.setup_hook()
+    assert {"steam", "epicgames", "gog"} <= set(copied_cmds)
+    assert client.tree.sync.call_args.kwargs["guild"].id == guild_obj.id
+
+    ix_cmd = _FakeInteraction(user_id=999010)
+    ix_latest = _FakeInteraction(user_id=999010)
+    ix_ask = _FakeInteraction(user_id=999010)
+    await channel.handle_steam(ix_cmd)
+    await channel.handle_latest(ix_latest, store="steam")
+    await channel.handle_ask(ix_ask, "free steam")
+    assert (
+        ix_cmd.followup_messages[0]["embed"].to_dict()
+        == ix_latest.followup_messages[0]["embed"].to_dict()
+        == ix_ask.followup_messages[0]["embed"].to_dict()
+    )
+    assert ix_cmd.followup_messages[0]["embed"].fields[-1].value == "Showing 5 of 7 active Steam giveaways."
+
+    ix_epic, ix_latest_epic = _FakeInteraction(user_id=999011), _FakeInteraction(user_id=999011)
+    await channel.handle_epicgames(ix_epic)
+    await channel.handle_latest(ix_latest_epic, store="epicgames")
+    assert (
+        ix_epic.followup_messages[0]["embed"].to_dict()
+        == ix_latest_epic.followup_messages[0]["embed"].to_dict()
+    )
+
+    ix_gog, ix_ask_gog = _FakeInteraction(user_id=999012), _FakeInteraction(user_id=999012)
+    await channel.handle_gog(ix_gog)
+    await channel.handle_ask(ix_ask_gog, "gog games")
+    assert (
+        ix_gog.followup_messages[0]["embed"].to_dict()
+        == ix_ask_gog.followup_messages[0]["embed"].to_dict()
+    )
+    assert (
+        ix_gog.followup_messages[0]["embed"].description
+        == "There are currently no active GOG giveaways in FreePlay."
+    )
+
+    # Custom DISCORD_LIST_MAX_ITEMS overrides the 5-item cap.
+    custom_ch = DiscordChannel(
+        _dc_settings(ai_settings).model_copy(update={"discord_list_max_items": 2}),
+        session_factory=session_factory,
+    )
+    ix_custom = _FakeInteraction(user_id=999013)
+    await custom_ch.handle_steam(ix_custom)
+    custom_embed = ix_custom.followup_messages[0]["embed"]
+    assert len([f for f in custom_embed.fields if f.name != "\u200b"]) == 2
+    assert custom_embed.fields[-1].value == "Showing 2 of 7 active Steam giveaways."
+    assert fake_sdk.calls == []
