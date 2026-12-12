@@ -13,7 +13,7 @@ FreePlay aggregates limited-time free PC game giveaways exclusively from **offic
 
 - **Official Data Sources Only:** GamerPower public API, CheapShark API, and configurable official RSS feeds (`feedparser`).
 - **Zero Scraping & Zero Unofficial Wrappers:** No HTML scraping (`BeautifulSoup`, `Selenium`, `Playwright`, `Scrapy`) and no unofficial WhatsApp emulators (`baileys`, `whatsapp-web.js`).
-- **Mandatory Attribution & Alert/List URL Rule:** Visible active hyperlink attribution to [GamerPower](https://www.gamerpower.com) wherever GamerPower data is displayed, and CheapShark outbound links routed via `https://www.cheapshark.com/redirect?dealID=...`. The **only** URLs permitted in outbound alerts and game lists are: the stored `claim_url` per game, plus static links owned by the deterministic formatter — GamerPower attribution (`https://www.gamerpower.com` when `game.source == "gamerpower"` or for RSS items from a `gamerpower.com` feed) and the Telegram `FreePlay Alerts` channel link (built strictly from valid `TELEGRAM_CHANNEL_ID` `@username` or `TELEGRAM_CHANNEL_URL` `https://t.me/...` configuration). AI and user text remain strictly limited to `claim_url`.
+- **Mandatory Attribution & Alert/List URL Rule:** Visible active hyperlink attribution to [GamerPower](https://www.gamerpower.com) wherever GamerPower data is displayed, and CheapShark outbound links routed via `https://www.cheapshark.com/redirect?dealID=...`. The **only** outbound URLs and clickable channel pointers permitted in alerts and game lists are: the stored `claim_url` per game, plus static links/pointers owned by the deterministic formatter — GamerPower attribution (`https://www.gamerpower.com` when `game.source == "gamerpower"` or for RSS items from a `gamerpower.com` feed), the Telegram `FreePlay Alerts` channel link (built strictly from valid `TELEGRAM_CHANNEL_ID` `@username` or `TELEGRAM_CHANNEL_URL` `https://t.me/...`), and the Discord channel pointer (`<#DISCORD_CHANNEL_ID>` built strictly from numeric `DISCORD_CHANNEL_ID`, omitted if unset/non-numeric, with untrusted `<#ID>` mentions neutralized). AI and user text remain strictly limited to `claim_url`.
 - **No Auto-Claiming:** Never claims or purchases games on behalf of users; never links to pirated, cracked, or grey-market keys.
 
 ---
@@ -141,7 +141,7 @@ Run all commands from `backend\` using a **single Uvicorn worker** (never `--wor
    .\.venv\Scripts\python.exe ..\scripts\live_broadcast_once.py   # confirm sent=0 (zero duplicates)
    ```
 3. **Stage B — Add Discord (`ENABLE_DISCORD=true`):**
-   - Start Uvicorn, verify `/health` shows both `"ok"`, and test `/latest`, `/subscribe`, `/ask`, and `/unsubscribe`.
+   - Start Uvicorn (`setup_hook()` syncs all 8 slash commands to `DISCORD_GUILD_ID` when set, or globally otherwise; press `Ctrl+R` in Discord Desktop/Web if the slash-command picker still shows old commands), verify `/health` shows both `"ok"`, and test `/help` (ephemeral), `/latest [store]`, `/steam`, `/epicgames`, `/gog` (default 5 items via `DISCORD_LIST_MAX_ITEMS`, Rich Embed lists up to 2 embeds with compact `·` lines and `<#DISCORD_CHANNEL_ID>` pointer), `/ask` (catalog queries render as Rich Embeds with 0 Gemini calls; plain link replies send with `suppress_embeds=True`), `/subscribe`, and `/unsubscribe`.
    - Stop Uvicorn (`Ctrl+C`), then run one broadcast cycle with `--discord` (waits for Discord Gateway readiness) and re-check for zero duplicates:
    ```powershell
    .\.venv\Scripts\python.exe ..\scripts\live_broadcast_once.py --discord
