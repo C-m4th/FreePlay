@@ -3,7 +3,7 @@
 > Updated by the agent at the end of every phase. Treat this file as the project's memory.
 
 ## Current status
-- Current phase: Phase 3 — Telegram + Discord + Dispatcher (**Step 8f in progress (Item 5/8); Step 9 still paused awaiting live verification**)
+- Current phase: Phase 3 — Telegram + Discord + Dispatcher (**Step 8f in progress (Item 6/8); Step 9 still paused awaiting live verification**)
 - Last completed gate: Phase 2 verified (`phase-2-done`, 227/227 offline tests passing, live `gemini-3.5-flash-lite` smoke test passed)
 - Last git tag: `phase-2-done`
 
@@ -54,7 +54,7 @@
   - `ab24709` `feat(ai): add 429 cooldown circuit-breaker for minute and daily quotas`
   - `1e7c384` `feat(ai): reuse stored non-fallback summaries and retry fallbacks after cooldown`
 ### Phase 3: Telegram + Discord + Dispatcher
-- **Status:** In progress — **Step 8f in progress (Item 5/8); Step 9 still paused awaiting live verification**
+- **Status:** In progress — **Step 8f in progress (Item 6/8); Step 9 still paused awaiting live verification**
 - **Completed:**
   - **Step 1 (`6697b57`, `feat(config)`):** Added `DISCORD_GUILD_ID` (optional dev guild sync), broadcast flood-guard/retry-cap/pacing settings (`BROADCAST_INTERVAL_MINUTES`, `BROADCAST_MAX_AGE_HOURS=48`, `BROADCAST_MAX_PER_SWEEP=5`, `BROADCAST_SEND_DELAY_SECONDS=3.0`, `BROADCAST_MAX_RETRIES=3`, `BROADCAST_MAX_TOTAL_ATTEMPTS=5`, `BROADCAST_RETRY_BASE_SECONDS=1.0`, `BROADCAST_RETRY_MAX_SECONDS=30.0`), and admin alert threshold/cooldown settings (`ADMIN_ALERT_FAILURE_THRESHOLD=3`, `ADMIN_ALERT_COOLDOWN_SECONDS=900`) to `Settings` and `backend/.env.example`; pinned `aiohttp==3.14.5` explicitly in `backend/requirements.txt` (already locked in `requirements.lock`); strengthened `SecretRedactingFilter`, `sanitize_error_message()`, and third-party logger filtering (`httpx`, `httpcore`, `telegram`, `discord`, `aiohttp`) for Telegram bot URLs/tokens, Discord Bot headers, and Discord webhook URLs.
   - **Step 2 (`0c9b6cc`, `feat(channels)`):** Added `Channel` ABC (`send_alert`, `healthcheck`, `name`, `enabled`, `start`, `stop`), `ChannelHealth`, `SendResult`, and typed errors (`ChannelRateLimitError`, `ChannelTransientError`, `ChannelPermanentError`) in `backend/app/channels/base.py`; added `ChannelManager` (skips disabled channels, reports `"disabled"` health, isolates startup/shutdown/health failures) in `backend/app/channels/manager.py`; added privacy-preserving `SubscriberRepository` (strips non-ID/PII keys, immediate hard-delete on `unsubscribe`) and `BroadcastLogRepository` (preserves terminal `"sent"` state, pending query enforces active/unexpired check, 48h window, oldest-first ordering, per-sweep cap, and partial-failure retries) in `backend/app/core/repositories.py`.
@@ -89,7 +89,8 @@
   - **Step 8f-2 (`9b20f81`, `feat(discord)`):** Registered ephemeral `/help` slash command in `_FreePlayDiscordClient._register_commands()` + `DiscordChannel.handle_help()` listing `/latest`, `/steam`, `/epicgames`, `/gog`, `/ask`, `/subscribe`, `/unsubscribe`, `/help`, privacy guarantee (IDs + store preferences only, immediate hard-delete on `/unsubscribe`), and AI verification notice (`AllowedMentions.none()`); added tests in `test_discord_channel.py`.
   - **Step 8f-3 (`8010f72`, `feat(discord)`):** Rendered all Discord list replies (`/latest`, `/steam`, `/epicgames`, `/gog`, and `/ask` catalog replies) as Rich Embeds (`format_discord_game_list_embeds`, summary-shortening ladder first, split across `<= 2` embeds only when still over budget) with `AllowedMentions.none()`, and enforced `suppress_embeds=True` on remaining plain-content `/ask` replies containing links; added tests in `test_formatting.py` and `test_discord_channel.py`.
   - **Step 8f-4 (`9ac3f8a`, `fix(discord)`):** Aligned Discord list & Q&A disclaimers with Telegram three-tier rules (`AI_DISCLAIMER` when any rendered AI summary appears, `TEMPLATE_DISCLAIMER` for deterministic store-data lists/empty states/fallbacks, `REFUSAL_DISCLAIMER` for guardrail/feedback refusals); added tests in `test_formatting.py` and `test_discord_channel.py`.
-  - **Step 8f-5 (`fix(discord)`):** Extracted `_format_discord_list_item_value` (`**Store** · Worth · Ends ...`, `[Claim Now](...) · Source: ...`) eliminating `" | "` / `" — "` inconsistencies and dangling separators when `worth`, `platforms`, or `end_date` are missing while keeping markdown/`@mention` escaping intact; added missing-field tests in `test_formatting.py` (Telegram & alert embeds untouched).
+  - **Step 8f-5 (`1e42db3`, `fix(discord)`):** Extracted `_format_discord_list_item_value` (`**Store** · Worth · Ends ...`, `[Claim Now](...) · Source: ...`) eliminating `" | "` / `" — "` inconsistencies and dangling separators when `worth`, `platforms`, or `end_date` are missing while keeping markdown/`@mention` escaping intact; added missing-field tests in `test_formatting.py` (Telegram & alert embeds untouched).
+  - **Step 8f-6 (`feat(discord)`):** Added config-only `resolve_discord_channel_pointer` (`"For more details, please check the <#DISCORD_CHANNEL_ID> channel."` placed once at the end of the final embed before footer when `DISCORD_CHANNEL_ID` is strictly numeric, omitted otherwise), neutralized `<#(\d+)>` channel mentions via `_neutralize_discord_channel_mentions` inside both `escape_discord_text` and `format_discord_qa_reply` (closing `discord.utils.escape_mentions` leaving `<#ID>` intact), updated the `formatting.py` URL/channel-link rule docstring, and wired `channel_id` into `DiscordChannel._reply_game_list`; added pointer & injection tests in `test_formatting.py` and `test_discord_channel.py`.
 - **Tests / evidence:**
   - Step 1 (`6697b57`): `pip check` clean, `py_compile` clean, full offline suite **230 passed** (`16.46s`).
   - Step 2 (`0c9b6cc`): `py_compile` clean, full offline suite **237 passed** (`15.38s`).
@@ -123,7 +124,8 @@
   - Step 8f-2 (`9b20f81`): `ruff check` **0 errors** on all touched files; full offline suite **323 passed** (`30.77s`).
   - Step 8f-3 (`8010f72`): `ruff check` **0 errors** on all touched files; full offline suite **325 passed** (`30.96s`).
   - Step 8f-4 (`9ac3f8a`): `ruff check` **0 errors** on all touched files; full offline suite **327 passed** (`31.27s`).
-  - Step 8f-5: `ruff check` **0 errors** on `formatting.py` & `test_formatting.py`; full offline suite **328 passed** (`25.16s`).
+  - Step 8f-5 (`1e42db3`): `ruff check` **0 errors** on `formatting.py` & `test_formatting.py`; full offline suite **328 passed** (`25.16s`).
+  - Step 8f-6: `ruff check` **0 errors** on all touched Python/test files; full offline suite **329 passed** (`31.00s`).
 - **Source Attribution & Terms Compliance (all 3 permitted sources):**
   - **Alert & List URL Rule:** The ONLY URLs permitted in alerts and game lists are: each game's stored `claim_url`, plus formatter-owned static links — `https://www.gamerpower.com` attribution (when `game.source == "gamerpower"` or when `game.source == "rss"` originates from a `gamerpower.com` feed, determined strictly from stored metadata) and the Telegram `FreePlay Alerts` channel footer link (built strictly from valid `TELEGRAM_CHANNEL_ID` `@username` or `TELEGRAM_CHANNEL_URL` `https://t.me/...` configuration). AI and user text remain strictly limited to `claim_url`.
   - **1. GamerPower API (`https://www.gamerpower.com/api-read`):**

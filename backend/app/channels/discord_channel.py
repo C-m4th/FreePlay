@@ -482,6 +482,7 @@ class DiscordChannel(Channel):
                 total=total,
                 store_slug=store_slug,
                 max_items=list_cap,
+                channel_id=self._settings.discord_channel_id,
             )
         for embed in embeds:
             await interaction.followup.send(

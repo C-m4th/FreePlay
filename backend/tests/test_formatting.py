@@ -1,10 +1,12 @@
 """Tests for Telegram HTML and Discord Embed formatters, truncation, and URL rules."""
 
+import json
 import re
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 
 import pytest
+
 from app.ai.catalog_intent import detect_catalog_intent
 from app.ai.disclaimer import AI_DISCLAIMER, TEMPLATE_DISCLAIMER
 from app.channels.formatting import (
@@ -31,6 +33,7 @@ from app.channels.formatting import (
     is_gamerpower_attributed,
     match_friendly_greeting,
     match_vague_catalog_query,
+    resolve_discord_channel_pointer,
     resolve_telegram_channel_url,
     telegram_visible_length,
 )
@@ -466,6 +469,94 @@ def test_discord_list_item_format_handles_missing_worth_platform_and_end_date() 
             assert not line.endswith("·")
         assert "[Claim Now](https://www.gamerpower.com/open/" in val
         assert " · Source: [GamerPower](https://www.gamerpower.com)" in val
+
+
+def test_discord_channel_pointer_config_only_placement_and_neutralization() -> None:
+    """Config-only <#CHANNEL_ID> pointer renders once before footer; untrusted <#ID> is neutralized."""
+    valid_id = "987654321098765432"
+    expected_pointer = f"For more details, please check the <#{valid_id}> channel."
+    assert resolve_discord_channel_pointer(valid_id) == expected_pointer
+    assert resolve_discord_channel_pointer(987654321098765432) == expected_pointer
+
+    for bad_id in (None, "", "   ", "0", "-123", "#alerts", "123abc", "<#123456789>", "١٢٣", True):
+        assert resolve_discord_channel_pointer(bad_id) is None
+
+    malicious_games = [
+        _make_game(
+            id=idx,
+            title=f"Channel Bait {idx} <#999999999999999999>",
+            normalized_title=f"channel bait {idx}",
+            store="steam",
+            claim_url=f"https://www.gamerpower.com/open/dc-ptr-{idx}",
+            ai_summary=(
+                "Join <#999999999999999999> for updates. "
+                + ("Detailed tactical overview without spoilers. " * 18)
+            ),
+            ai_is_fallback=False,
+        )
+        for idx in range(1, 6)
+    ]
+
+    # Single embed with numeric channel_id -> pointer + showing once at bottom, fake mention neutralized.
+    single = format_discord_game_list_embeds(
+        malicious_games,
+        total=8,
+        store_slug="steam",
+        channel_id=valid_id,
+    )
+    assert len(single) == 1
+    assert single[0].fields[-1].name == "\u200b"
+    assert single[0].fields[-1].value == (
+        f"Showing 5 of 8 active Steam giveaways.\n{expected_pointer}"
+    )
+    assert single[0].footer.text == AI_DISCLAIMER
+    serialized_single = json.dumps(single[0].to_dict(), ensure_ascii=False)
+    assert "<#999999999999999999>" not in serialized_single
+    assert "<\u200b#999999999999999999>" in (single[0].fields[0].name or "")
+    assert "<\u200b#999999999999999999>" in (single[0].fields[0].value or "")
+
+    # 2-embed split -> pointer appears ONCE on the last embed before footer, never on embed 0.
+    split_embeds = format_discord_game_list_embeds(
+        malicious_games,
+        total=8,
+        store_slug="steam",
+        embed_budget=850,
+        channel_id=valid_id,
+    )
+    assert len(split_embeds) == 2
+    assert expected_pointer not in str(split_embeds[0].to_dict())
+    assert split_embeds[0].footer.text is None
+    assert split_embeds[-1].fields[-1].value == (
+        f"Showing 5 of 8 active Steam giveaways.\n{expected_pointer}"
+    )
+    assert split_embeds[-1].footer.text == AI_DISCLAIMER
+
+    # Empty list with numeric channel_id includes pointer before footer; invalid/unset omits it.
+    empty_with_ptr = format_discord_latest([], total=0, store_slug="gog", channel_id=valid_id)
+    assert empty_with_ptr.description == (
+        f"There are currently no active GOG giveaways in FreePlay.\n\n{expected_pointer}"
+    )
+    assert empty_with_ptr.footer.text == TEMPLATE_DISCLAIMER
+
+    for bad_id in (None, "not-numeric", "0", "-5"):
+        no_ptr_list = format_discord_game_list_embeds(
+            malicious_games[:2],
+            total=2,
+            store_slug="steam",
+            channel_id=bad_id,
+        )
+        assert "For more details, please check the" not in str(no_ptr_list[0].to_dict())
+        no_ptr_empty = format_discord_latest([], total=0, store_slug="gog", channel_id=bad_id)
+        assert no_ptr_empty.description == "There are currently no active GOG giveaways in FreePlay."
+
+    # Untrusted <#ID> mentions in /ask Q&A replies are also neutralized.
+    qa_reply = format_discord_qa_reply(
+        "Check <#999999999999999999> or @everyone for Starfall.",
+        disclaimer=AI_DISCLAIMER,
+    )
+    assert "<#999999999999999999>" not in qa_reply
+    assert "<\u200b#999999999999999999>" in qa_reply
+    assert "@\u200beveryone" in qa_reply
 
 
 def test_qa_reply_formatting_filters_urls_escapes_mentions_and_keeps_disclaimer() -> None:

@@ -397,7 +397,10 @@ async def test_discord_slash_commands_ask_latest_subscribe_unsubscribe(
     assert latest_ix.events == ["defer", "followup.send"]
     latest_embed = latest_ix.followup_messages[0]["embed"]
     assert len([f for f in latest_embed.fields if f.name != "\u200b"]) == 5
-    assert latest_embed.fields[-1].value == "Showing 5 of 8 active free PC game giveaways."
+    assert latest_embed.fields[-1].value == (
+        "Showing 5 of 8 active free PC game giveaways.\n"
+        "For more details, please check the <#987654321098765432> channel."
+    )
     assert len(latest_embed) <= DISCORD_EMBED_MAX_TOTAL
     assert len(fake_sdk.calls) == 0
 
@@ -524,7 +527,10 @@ async def test_discord_ask_catalog_queries_filter_store_and_skip_ai(
     await channel.handle_ask(ix_steam, "Free steam games")
     steam_embed = ix_steam.followup_messages[0]["embed"]
     assert "6 active Steam giveaways" in (steam_embed.title or "")
-    assert steam_embed.fields[-1].value == "Showing 5 of 6 active Steam giveaways."
+    assert steam_embed.fields[-1].value == (
+        "Showing 5 of 6 active Steam giveaways.\n"
+        "For more details, please check the <#987654321098765432> channel."
+    )
     assert steam_embed.footer.text == TEMPLATE_DISCLAIMER
     assert AI_DISCLAIMER not in str(steam_embed.to_dict())
     assert len(steam_embed) <= DISCORD_EMBED_MAX_TOTAL
@@ -532,7 +538,10 @@ async def test_discord_ask_catalog_queries_filter_store_and_skip_ai(
     ix_gog = _FakeInteraction(user_id=999002)
     await channel.handle_ask(ix_gog, "Gog games")
     gog_embed = ix_gog.followup_messages[0]["embed"]
-    assert gog_embed.description == "There are currently no active GOG giveaways in FreePlay."
+    assert gog_embed.description == (
+        "There are currently no active GOG giveaways in FreePlay.\n\n"
+        "For more details, please check the <#987654321098765432> channel."
+    )
     assert gog_embed.footer.text == TEMPLATE_DISCLAIMER
 
     ix_new = _FakeInteraction(user_id=999002)
@@ -639,7 +648,10 @@ async def test_discord_store_commands_and_configurable_list_cap(
         == ix_latest.followup_messages[0]["embed"].to_dict()
         == ix_ask.followup_messages[0]["embed"].to_dict()
     )
-    assert ix_cmd.followup_messages[0]["embed"].fields[-1].value == "Showing 5 of 7 active Steam giveaways."
+    assert ix_cmd.followup_messages[0]["embed"].fields[-1].value == (
+        "Showing 5 of 7 active Steam giveaways.\n"
+        "For more details, please check the <#987654321098765432> channel."
+    )
 
     ix_epic, ix_latest_epic = _FakeInteraction(user_id=999011), _FakeInteraction(user_id=999011)
     await channel.handle_epicgames(ix_epic)
@@ -656,9 +668,9 @@ async def test_discord_store_commands_and_configurable_list_cap(
         ix_gog.followup_messages[0]["embed"].to_dict()
         == ix_ask_gog.followup_messages[0]["embed"].to_dict()
     )
-    assert (
-        ix_gog.followup_messages[0]["embed"].description
-        == "There are currently no active GOG giveaways in FreePlay."
+    assert ix_gog.followup_messages[0]["embed"].description == (
+        "There are currently no active GOG giveaways in FreePlay.\n\n"
+        "For more details, please check the <#987654321098765432> channel."
     )
 
     # Custom DISCORD_LIST_MAX_ITEMS overrides the 5-item cap.
@@ -670,8 +682,28 @@ async def test_discord_store_commands_and_configurable_list_cap(
     await custom_ch.handle_steam(ix_custom)
     custom_embed = ix_custom.followup_messages[0]["embed"]
     assert len([f for f in custom_embed.fields if f.name != "\u200b"]) == 2
-    assert custom_embed.fields[-1].value == "Showing 2 of 7 active Steam giveaways."
+    assert custom_embed.fields[-1].value == (
+        "Showing 2 of 7 active Steam giveaways.\n"
+        "For more details, please check the <#987654321098765432> channel."
+    )
     assert fake_sdk.calls == []
+
+    # Non-numeric or unset DISCORD_CHANNEL_ID cleanly omits the pointer sentence.
+    for bad_channel_id in (None, "invalid-channel-name"):
+        no_ptr_ch = DiscordChannel(
+            _dc_settings(ai_settings).model_copy(update={"discord_channel_id": bad_channel_id}),
+            session_factory=session_factory,
+        )
+        ix_no_ptr = _FakeInteraction(user_id=999014)
+        await no_ptr_ch.handle_steam(ix_no_ptr)
+        assert "For more details, please check the" not in str(
+            ix_no_ptr.followup_messages[0]["embed"].to_dict()
+        )
+        ix_no_ptr_gog = _FakeInteraction(user_id=999014)
+        await no_ptr_ch.handle_gog(ix_no_ptr_gog)
+        assert ix_no_ptr_gog.followup_messages[0]["embed"].description == (
+            "There are currently no active GOG giveaways in FreePlay."
+        )
 
 
 async def test_discord_help_command_is_ephemeral_and_lists_all_commands(

@@ -1,15 +1,19 @@
 """Safe Telegram HTML and Discord Rich Embed formatters for giveaway alerts and replies.
 
-Outbound alert and game-list URL rule:
-    The ONLY URLs permitted in alerts and game lists are:
+Outbound alert and game-list URL & channel-link rule:
+    The ONLY outbound URLs and clickable channel pointers permitted in alerts and game lists are:
     1. The stored ``claim_url`` per game.
-    2. Static links owned by this deterministic formatter:
+    2. Static links/pointers owned by this deterministic formatter:
        - ``https://www.gamerpower.com`` attribution (when ``game.source == "gamerpower"``
          or when ``game.source == "rss"`` and stored feed/claim metadata indicates a
          ``gamerpower.com`` feed, never from AI output).
        - The config-derived Telegram ``FreePlay Alerts`` channel footer link
          (``https://t.me/<name>`` from valid ``TELEGRAM_CHANNEL_ID`` or valid
          ``TELEGRAM_CHANNEL_URL`` ``https://t.me/...``, never from AI or user text).
+       - The config-derived Discord channel pointer (``<#DISCORD_CHANNEL_ID>`` built
+         strictly from numeric ``DISCORD_CHANNEL_ID``, never from AI or user text;
+         untrusted ``<#ID>`` channel mentions in titles, summaries, or Q&A replies are
+         neutralized).
     AI/LLM output remains strictly limited to stored ``claim_url`` via ``app.ai.guardrails``.
 """
 
@@ -81,6 +85,7 @@ _DISCORD_SUMMARY_LADDER: tuple[tuple[int, int], ...] = (
 _HTML_TAG_RE = re.compile(r"</?(?:b|i|code|a(?:\s+[^>]*)?)>")
 _PAREN_CONTENT_RE = re.compile(r"\(([^)]+)\)")
 _ATTRIBUTION_URL_RE = re.compile(r"https?://[^\s<>\"')]+", re.IGNORECASE)
+_DISCORD_CHANNEL_MENTION_RE = re.compile(r"<#(\d+)>")
 _TELEGRAM_CHANNEL_USERNAME_RE = re.compile(r"^@([A-Za-z][A-Za-z0-9_]{4,31})$")
 _TELEGRAM_CHANNEL_URL_PATH_RE = re.compile(
     r"^/(?:[A-Za-z][A-Za-z0-9_]{4,31}|\+[A-Za-z0-9_-]{8,64}|joinchat/[A-Za-z0-9_-]{8,64})$"
@@ -143,9 +148,26 @@ def escape_telegram_html(text: str) -> str:
     return html.escape(text, quote=True)
 
 
+def _neutralize_discord_channel_mentions(text: str) -> str:
+    """Break <#CHANNEL_ID> mentions in untrusted text (discord.py escape_mentions keeps them)."""
+    return _DISCORD_CHANNEL_MENTION_RE.sub("<\u200b#\\1>", text)
+
+
 def escape_discord_text(text: str) -> str:
-    """Escape Discord Markdown syntax, masked links, and @mentions."""
-    return discord.utils.escape_mentions(discord.utils.escape_markdown(text))
+    """Escape Discord Markdown syntax, masked links, @mentions, and <#channel> mentions."""
+    return _neutralize_discord_channel_mentions(
+        discord.utils.escape_mentions(discord.utils.escape_markdown(text))
+    )
+
+
+def resolve_discord_channel_pointer(channel_id: str | int | None) -> str | None:
+    """Build clickable <#CHANNEL_ID> footer pointer strictly from numeric DISCORD_CHANNEL_ID."""
+    if isinstance(channel_id, bool) or channel_id is None:
+        return None
+    raw = str(channel_id).strip()
+    if not raw or not raw.isascii() or not raw.isdigit() or int(raw) <= 0:
+        return None
+    return f"For more details, please check the <#{raw}> channel."
 
 
 def _truncate_plain(text: str, max_chars: int) -> str:
@@ -661,7 +683,7 @@ def _pack_discord_embeds(
     title_text: str,
     item_fields: Sequence[tuple[str, str]],
     *,
-    showing: str | None,
+    bottom_note: str | None,
     disclaimer: str,
     embed_budget: int,
     embed_limit: int,
@@ -691,17 +713,17 @@ def _pack_discord_embeds(
         embeds.append(next_embed)
 
     last = embeds[-1]
-    if showing:
-        clipped_showing = _truncate_plain(showing, DISCORD_FIELD_VALUE_LIMIT)
-        showing_cost = 1 + len(clipped_showing)
-        if len(last) + showing_cost + len(safe_footer) > embed_budget or len(last.fields) >= 25:
+    if bottom_note:
+        clipped_note = _truncate_plain(bottom_note, DISCORD_FIELD_VALUE_LIMIT)
+        note_cost = 1 + len(clipped_note)
+        if len(last) + note_cost + len(safe_footer) > embed_budget or len(last.fields) >= 25:
             if len(embeds) >= embed_limit:
                 return None
             last = _new_embed()
             embeds.append(last)
-        if len(last) + showing_cost + len(safe_footer) > embed_budget:
+        if len(last) + note_cost + len(safe_footer) > embed_budget:
             return None
-        last.add_field(name="\u200b", value=clipped_showing, inline=False)
+        last.add_field(name="\u200b", value=clipped_note, inline=False)
 
     if len(last) + len(safe_footer) > embed_budget:
         if len(embeds) >= embed_limit:
@@ -754,10 +776,12 @@ def format_discord_game_list_embeds(
     max_items: int = LATEST_MAX_GAMES,
     embed_budget: int = DISCORD_EMBED_MAX_TOTAL,
     max_embeds: int = DISCORD_LIST_MAX_EMBEDS,
+    channel_id: str | int | None = None,
 ) -> list[discord.Embed]:
     """Build 1 (or up to 2 if still too long) Rich Embeds for Discord game lists."""
     selected = list(games)[:max_items]
     resolved_total = len(games) if total is None else total
+    pointer = resolve_discord_channel_pointer(channel_id)
     if resolved_total <= 0 or not selected:
         empty_title = (
             f"{store_display_name(store_slug)} Giveaways"
@@ -769,9 +793,10 @@ def format_discord_game_list_embeds(
             if store_slug
             else "No active free PC game giveaways are listed right now. Check back later."
         )
+        full_empty_desc = f"{empty_desc}\n\n{pointer}" if pointer else empty_desc
         empty_embed = discord.Embed(
             title=empty_title,
-            description=empty_desc,
+            description=full_empty_desc,
             color=discord.Color.from_rgb(100, 116, 139),
         )
         empty_embed.set_footer(text=_truncate_plain(TEMPLATE_DISCLAIMER, DISCORD_FOOTER_LIMIT))
@@ -779,6 +804,7 @@ def format_discord_game_list_embeds(
 
     title_text = catalog_header(resolved_total, store_slug).rstrip(":")
     showing = list_showing_note(resolved_total, len(selected), store_slug)
+    bottom_note = "\n".join(part for part in (showing, pointer) if part) or None
 
     def _build_fields(snippet_cap: int, title_cap: int) -> tuple[list[tuple[str, str]], bool]:
         fields: list[tuple[str, str]] = []
@@ -799,11 +825,15 @@ def format_discord_game_list_embeds(
 
     probe_fields, _ = _build_fields(0, 80)
     if not probe_fields:
+        empty_desc = (
+            catalog_zero_match_message(store_slug)
+            if store_slug
+            else "No active free PC game giveaways are listed right now. Check back later."
+        )
+        full_empty_desc = f"{empty_desc}\n\n{pointer}" if pointer else empty_desc
         empty_embed = discord.Embed(
             title=catalog_header(0, store_slug).rstrip(":"),
-            description=catalog_zero_match_message(store_slug)
-            if store_slug
-            else "No active free PC game giveaways are listed right now. Check back later.",
+            description=full_empty_desc,
             color=discord.Color.from_rgb(100, 116, 139),
         )
         empty_embed.set_footer(text=_truncate_plain(TEMPLATE_DISCLAIMER, DISCORD_FOOTER_LIMIT))
@@ -817,7 +847,7 @@ def format_discord_game_list_embeds(
             packed = _pack_discord_embeds(
                 title_text,
                 fields,
-                showing=showing,
+                bottom_note=bottom_note,
                 disclaimer=disclaimer,
                 embed_budget=embed_budget,
                 embed_limit=embed_limit,
@@ -829,14 +859,19 @@ def format_discord_game_list_embeds(
     packed = _pack_discord_embeds(
         title_text,
         fallback_fields[:max_items],
-        showing=showing,
+        bottom_note=bottom_note,
         disclaimer=TEMPLATE_DISCLAIMER,
         embed_budget=DISCORD_EMBED_MAX_TOTAL,
         embed_limit=max_embeds,
     )
     if packed is not None:
         return packed
-    return [discord.Embed(title=_truncate_plain(escape_discord_text(title_text), DISCORD_TITLE_LIMIT))]
+    fallback_embed = discord.Embed(
+        title=_truncate_plain(escape_discord_text(title_text), DISCORD_TITLE_LIMIT),
+        description=pointer,
+    )
+    fallback_embed.set_footer(text=_truncate_plain(TEMPLATE_DISCLAIMER, DISCORD_FOOTER_LIMIT))
+    return [fallback_embed]
 
 
 def format_discord_latest(
@@ -845,6 +880,7 @@ def format_discord_latest(
     total: int | None = None,
     store_slug: str | None = None,
     max_items: int = LATEST_MAX_GAMES,
+    channel_id: str | int | None = None,
 ) -> discord.Embed:
     """Build one Discord Rich Embed listing active giveaways (`/latest` and store commands)."""
     return format_discord_game_list_embeds(
@@ -853,6 +889,7 @@ def format_discord_latest(
         store_slug=store_slug,
         max_items=max_items,
         max_embeds=1,
+        channel_id=channel_id,
     )[0]
 
 
@@ -869,7 +906,7 @@ def format_discord_qa_reply(
         allowed_urls=allowed_urls or set(),
         max_chars=DISCORD_MESSAGE_MAX_CHARS,
     )
-    safe_body = discord.utils.escape_mentions(cleaned_body)
+    safe_body = _neutralize_discord_channel_mentions(discord.utils.escape_mentions(cleaned_body))
     budget = max(0, DISCORD_MESSAGE_MAX_CHARS - len(disclaimer) - 2)
     clipped_body = _truncate_plain(safe_body, budget)
     return f"{clipped_body}\n\n{disclaimer}" if clipped_body else disclaimer
@@ -993,10 +1030,14 @@ def format_discord_catalog_reply(
     total: int,
     *,
     store_slug: str | None,
+    channel_id: str | int | None = None,
 ) -> str:
     """Format a deterministic catalog listing for Discord /ask within 1950 chars."""
+    pointer = resolve_discord_channel_pointer(channel_id)
     if total <= 0 or not games:
-        return f"{catalog_zero_match_message(store_slug)}\n\n{TEMPLATE_DISCLAIMER}"
+        empty_text = catalog_zero_match_message(store_slug)
+        desc = f"{empty_text}\n\n{pointer}" if pointer else empty_text
+        return f"{desc}\n\n{TEMPLATE_DISCLAIMER}"
 
     selected = list(games)[:LATEST_MAX_GAMES]
     header = f"**{escape_discord_text(catalog_header(total, store_slug))}**"
@@ -1018,6 +1059,8 @@ def format_discord_catalog_reply(
         parts = [header, "\n\n".join(blocks)]
         if more:
             parts.append(escape_discord_text(more))
+        if pointer:
+            parts.append(pointer)
         return "\n\n".join(parts), has_ai_summary
 
     for cap in (100, 40, 0):
