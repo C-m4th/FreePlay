@@ -715,6 +715,37 @@ def _pack_discord_embeds(
     return embeds
 
 
+def _format_discord_list_item_value(
+    game: Game,
+    *,
+    snippet_cap: int,
+) -> tuple[str, bool]:
+    """Build a compact Discord list item body with ' · ' separators and zero dangling delimiters."""
+    _title, summary, _tags, _platform, _expiry, worth, store_name, is_fb, _disc = (
+        _resolve_card_fields(game)
+    )
+    used_ai_summary = bool(snippet_cap > 0 and summary and not is_fb)
+    meta_parts: list[str] = [f"**{escape_discord_text(store_name)}**"]
+    if worth:
+        meta_parts.append(escape_discord_text(worth))
+    if game.end_date is not None:
+        raw_end = format_end_date(game.end_date)
+        if raw_end:
+            meta_parts.append(f"Ends {escape_discord_text(_truncate_plain(raw_end, 50))}")
+    meta_line = " · ".join(meta_parts)
+
+    snippet = (
+        _truncate_plain(escape_discord_text(summary), snippet_cap)
+        if snippet_cap > 0 and summary
+        else ""
+    )
+    if is_safe_https_url(game.claim_url):
+        claim_line = f"[Claim Now]({game.claim_url.strip()}) · Source: {_discord_source_value(game)}"
+    else:
+        claim_line = f"Source: {_discord_source_value(game)}"
+    return "\n".join(line for line in (meta_line, snippet, claim_line) if line), used_ai_summary
+
+
 def format_discord_game_list_embeds(
     games: Sequence[Game],
     *,
@@ -755,30 +786,15 @@ def format_discord_game_list_embeds(
         for idx, game in enumerate(selected, start=1):
             if not is_safe_https_url(game.claim_url):
                 continue
-            title, summary, _tags, _platform, expiry, worth, store_name, is_fb, _disc = (
-                _resolve_card_fields(game)
-            )
-            if snippet_cap > 0 and summary and not is_fb:
+            title = sanitize_untrusted_field(game.title or "Free PC Game", max_chars=255) or "Free PC Game"
+            item_value, item_used_ai = _format_discord_list_item_value(game, snippet_cap=snippet_cap)
+            if item_used_ai:
                 has_ai_summary = True
             field_name = _truncate_plain(
                 f"{idx}. {escape_discord_text(title)}",
                 min(title_cap, DISCORD_TITLE_LIMIT),
             )
-            worth_text = f" | Worth: {escape_discord_text(worth)}" if worth else ""
-            snippet = (
-                _truncate_plain(escape_discord_text(summary), snippet_cap)
-                if snippet_cap > 0 and summary
-                else ""
-            )
-            claim_line = (
-                f"[Claim Now]({game.claim_url.strip()}) | Source: {_discord_source_value(game)}"
-            )
-            lines = [
-                f"**{escape_discord_text(store_name)}**{worth_text} — Ends: {escape_discord_text(expiry)}",
-                snippet,
-                claim_line,
-            ]
-            fields.append((field_name, _truncate_plain("\n".join(line for line in lines if line), 900)))
+            fields.append((field_name, _truncate_plain(item_value, 900)))
         return fields, has_ai_summary
 
     probe_fields, _ = _build_fields(0, 80)
@@ -990,31 +1006,15 @@ def format_discord_catalog_reply(
         blocks: list[str] = []
         has_ai_summary = False
         for idx, game in enumerate(selected, start=1):
-            title, summary, _tags, _platform, expiry, worth, store_name, is_fb, _disc = (
-                _resolve_card_fields(game)
+            title = (
+                sanitize_untrusted_field(game.title or "Free PC Game", max_chars=255)
+                or "Free PC Game"
             )
-            if snippet_cap > 0 and summary and not is_fb:
+            item_value, item_used_ai = _format_discord_list_item_value(game, snippet_cap=snippet_cap)
+            if item_used_ai:
                 has_ai_summary = True
             short_title = escape_discord_text(_truncate_plain(title, 80))
-            worth_text = f" | Worth: {escape_discord_text(worth)}" if worth else ""
-            if is_safe_https_url(game.claim_url):
-                claim_line = (
-                    f"[Claim Now]({game.claim_url.strip()}) | "
-                    f"Source: {_discord_source_value(game)}"
-                )
-            else:
-                claim_line = f"Claim link unavailable | Source: {_discord_source_value(game)}"
-            lines = [
-                (
-                    f"**{idx}. {short_title}** — "
-                    f"**{escape_discord_text(store_name)}**{worth_text} — "
-                    f"Ends: {escape_discord_text(_truncate_plain(expiry, 50))}"
-                ),
-            ]
-            if snippet_cap > 0 and summary:
-                lines.append(_truncate_plain(escape_discord_text(summary), snippet_cap))
-            lines.append(claim_line)
-            blocks.append("\n".join(lines))
+            blocks.append(f"**{idx}. {short_title}**\n{item_value}")
         parts = [header, "\n\n".join(blocks)]
         if more:
             parts.append(escape_discord_text(more))

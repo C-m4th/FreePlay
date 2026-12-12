@@ -5,7 +5,6 @@ from datetime import UTC, datetime
 from html.parser import HTMLParser
 
 import pytest
-
 from app.ai.catalog_intent import detect_catalog_intent
 from app.ai.disclaimer import AI_DISCLAIMER, TEMPLATE_DISCLAIMER
 from app.channels.formatting import (
@@ -379,6 +378,94 @@ def test_discord_list_disclaimer_matches_rendered_ai_vs_template_content() -> No
     assert format_discord_game_list_embeds([ai_game])[0].footer.text == AI_DISCLAIMER
     assert format_discord_game_list_embeds([ai_game, det_game])[0].footer.text == AI_DISCLAIMER
     assert format_discord_game_list_embeds([det_game])[0].footer.text == TEMPLATE_DISCLAIMER
+
+
+def test_discord_list_item_format_handles_missing_worth_platform_and_end_date() -> None:
+    """Discord list items use ' · ' consistently with no dangling separators when fields are absent."""
+    full_game = _make_game(
+        id=1,
+        title="Full Metadata *Game* _Edition_ @everyone",
+        normalized_title="full metadata game edition",
+        store="steam",
+        worth="$19.99",
+        platforms=["Windows"],
+        end_date=datetime(2026, 12, 20, 18, 0, tzinfo=UTC),
+        claim_url="https://www.gamerpower.com/open/full-meta",
+        ai_summary="Compact summary for full game.",
+        ai_is_fallback=False,
+    )
+    no_worth = _make_game(
+        id=2,
+        title="No Worth Pick",
+        normalized_title="no worth pick",
+        store="steam",
+        worth=None,
+        platforms=["Windows"],
+        end_date=datetime(2026, 12, 21, 18, 0, tzinfo=UTC),
+        claim_url="https://www.gamerpower.com/open/no-worth",
+        ai_summary=None,
+    )
+    no_platform_fallback = _make_game(
+        id=3,
+        title="No Platform Fallback",
+        normalized_title="no platform fallback",
+        store="steam",
+        worth="$9.99",
+        platforms=[],
+        end_date=datetime(2026, 12, 22, 18, 0, tzinfo=UTC),
+        claim_url="https://www.gamerpower.com/open/no-platform",
+        ai_summary=None,
+    )
+    no_end_date = _make_game(
+        id=4,
+        title="No End Date Pick",
+        normalized_title="no end date pick",
+        store="steam",
+        worth="$4.99",
+        platforms=["Windows"],
+        end_date=None,
+        claim_url="https://www.gamerpower.com/open/no-end",
+        ai_summary="Open-ended giveaway overview.",
+        ai_is_fallback=False,
+    )
+    minimal_game = _make_game(
+        id=5,
+        title="Minimal Fields Game",
+        normalized_title="minimal fields game",
+        store="steam",
+        worth=None,
+        platforms=[],
+        end_date=None,
+        claim_url="https://www.gamerpower.com/open/minimal",
+        ai_summary=None,
+    )
+
+    embed = format_discord_latest([full_game, no_worth, no_platform_fallback, no_end_date, minimal_game])
+    fields = [f for f in embed.fields if f.name != "\u200b"]
+    assert len(fields) == 5
+
+    # Titles keep markdown & @mention escaping
+    assert "\\*Game\\*" in (fields[0].name or "")
+    assert "\\_Edition\\_" in (fields[0].name or "")
+    assert "@\u200beveryone" in (fields[0].name or "")
+
+    assert fields[0].value.splitlines()[0] == "**Steam** · $19.99 · Ends December 20, 2026 18:00 UTC"
+    assert fields[1].value.splitlines()[0] == "**Steam** · Ends December 21, 2026 18:00 UTC"
+    assert fields[2].value.splitlines()[0] == "**Steam** · $9.99 · Ends December 22, 2026 18:00 UTC"
+    assert fields[3].value.splitlines()[0] == "**Steam** · $4.99"
+    assert fields[4].value.splitlines()[0] == "**Steam**"
+
+    for field in fields:
+        val = field.value or ""
+        assert " | " not in val
+        assert " — " not in val
+        assert "· ·" not in val
+        assert "None" not in val
+        for line in val.splitlines():
+            assert not line.startswith("·")
+            assert not line.endswith("·")
+        assert "[Claim Now](https://www.gamerpower.com/open/" in val
+        assert " · Source: [GamerPower](https://www.gamerpower.com)" in val
 
 
 def test_qa_reply_formatting_filters_urls_escapes_mentions_and_keeps_disclaimer() -> None:
