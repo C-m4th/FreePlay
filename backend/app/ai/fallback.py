@@ -129,11 +129,12 @@ def store_display_name(slug: str) -> str:
 
 
 def format_end_date(value: datetime | None) -> str | None:
-    """Format end date as e.g. 'December 10, 2026 15:00 UTC' (None stays None)."""
+    """Format end date as e.g. 'January 9, 2027 23:59 UTC' without a leading zero on day."""
     if value is None:
         return None
     aware = value.replace(tzinfo=UTC) if value.tzinfo is None else value
-    return aware.astimezone(UTC).strftime("%B %d, %Y %H:%M UTC")
+    utc_dt = aware.astimezone(UTC)
+    return f"{utc_dt.strftime('%B')} {utc_dt.day}, {utc_dt.strftime('%Y %H:%M UTC')}"
 
 
 def _safe_title(game: Game) -> str:

@@ -9,6 +9,7 @@ import pytest
 
 from app.ai.catalog_intent import detect_catalog_intent
 from app.ai.disclaimer import AI_DISCLAIMER, TEMPLATE_DISCLAIMER
+from app.ai.fallback import format_end_date
 from app.channels.formatting import (
     DISCORD_EMBED_MAX_TOTAL,
     DISCORD_FIELD_VALUE_LIMIT,
@@ -662,6 +663,31 @@ def test_formatting_shields_stored_summary_with_ungrounded_date() -> None:
         assert "December 6" not in rendered
         assert TEMPLATE_DISCLAIMER in rendered
         assert AI_DISCLAIMER not in rendered
+
+
+def test_single_digit_day_end_date_has_no_leading_zero_everywhere() -> None:
+    """Single-digit UTC days format as 'January 9, 2027 23:59 UTC' across all outputs."""
+    end_dt = datetime(2027, 1, 9, 23, 59, tzinfo=UTC)
+    assert format_end_date(end_dt) == "January 9, 2027 23:59 UTC"
+
+    game = _make_game(
+        id=30,
+        title="PInlody Midnight Gold (Epic Games) Giveaway",
+        normalized_title="pinlody midnight gold",
+        store="epic",
+        end_date=end_dt,
+        ai_summary=None,
+    )
+    outputs = (
+        format_telegram_alert(game).caption_html,
+        format_telegram_alert(game).text_html,
+        format_telegram_latest([game]),
+        str(format_discord_embed(game).to_dict()),
+        str(format_discord_latest([game]).to_dict()),
+    )
+    for rendered in outputs:
+        assert "January 9, 2027 23:59 UTC" in rendered
+        assert "January 09" not in rendered
 
 
 def test_qa_reply_formatting_filters_urls_escapes_mentions_and_keeps_disclaimer() -> None:

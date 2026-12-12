@@ -16,7 +16,9 @@ from app.ai.fallback import (
     NOT_IN_METADATA_TEMPLATE,
     OFF_TOPIC_MESSAGE,
     build_fallback_answer,
+    build_fallback_summary,
 )
+from app.ai.prompts import build_compact_game_index, build_game_metadata
 from app.ai.qa import GameNotFoundError, GroundedQA
 from app.core.config import Settings
 from app.models import AICallLog
@@ -502,6 +504,29 @@ async def test_qa_metadata_and_fallback_format_end_date_human_readable(
         db_session, question="When does Zi end?", game_id=game.id
     )
     assert "December 14, 2026 23:59 UTC" in fb.answer
+
+    # Single-digit day (January 9) omits leading zero in prompts, compact index, summary, & fallback Q&A.
+    jan_game = make_game(
+        db_session,
+        title="Wondering Heart (Epic Games) Giveaway",
+        normalized_title="wondering heart",
+        claim_url="https://www.gamerpower.com/open/wondering-heart",
+        source_id="wh-31",
+        end_date=datetime(2027, 1, 9, 23, 59, tzinfo=UTC),
+    )
+    meta, _ = build_game_metadata(jan_game)
+    assert meta["end_date"] == "January 9, 2027 23:59 UTC"
+    compact = build_compact_game_index([jan_game])
+    assert compact[0]["end_date"] == "January 9, 2027 23:59 UTC"
+    fb_summary = build_fallback_summary(jan_game)
+    assert fb_summary.expiry == "January 9, 2027 23:59 UTC"
+    assert "January 9, 2027 23:59 UTC" in fb_summary.summary
+    assert "January 09" not in fb_summary.summary
+    fb_qa = await GroundedQA(ai_settings.model_copy(update={"gemini_api_key": None})).answer(
+        db_session, question="When does Wondering Heart end?", game_id=jan_game.id
+    )
+    assert "January 9, 2027 23:59 UTC" in fb_qa.answer
+    assert "January 09" not in fb_qa.answer
 
 
 async def test_catalog_index_covers_all_active_games_and_selects_relevant_details(
