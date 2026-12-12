@@ -437,6 +437,7 @@ async def test_discord_slash_commands_ask_latest_subscribe_unsubscribe(
     assert "https://evil.example" not in ask_content
     assert "@\u200beveryone" in ask_content
     assert AI_DISCLAIMER in ask_content
+    assert ask_ix.followup_messages[0]["suppress_embeds"] is True
     assert (
         ask_ix.followup_messages[0]["allowed_mentions"].to_dict()
         == discord.AllowedMentions.none().to_dict()
@@ -703,3 +704,34 @@ async def test_discord_help_command_is_ephemeral_and_lists_all_commands(
     assert "only your discord user id" in content.lower()
     assert "deletes your record immediately" in content.lower()
     assert "verify final specs and expiry on the official store page" in content.lower()
+
+
+async def test_discord_plain_link_replies_always_suppress_embeds(
+    ai_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """Every plain-content Discord reply with links sets suppress_embeds=True and AllowedMentions.none()."""
+    factory = create_session_factory(db_engine)
+    with factory() as session:
+        game = make_game(
+            session,
+            claim_url="https://www.gamerpower.com/open/suppress-check",
+        )
+    fake_sdk = FakeSDK(
+        respond(
+            f'{{"status":"answered","answer":"Claim at {game.claim_url}",'
+            f'"cited_fields":["claim_url"]}}'
+        )
+    )
+    channel = DiscordChannel(
+        _dc_settings(ai_settings),
+        session_factory=factory,
+        gemini_client=GeminiClient(ai_settings, sdk_client=fake_sdk),
+    )
+
+    ix_qa = _FakeInteraction(user_id=999030)
+    await channel.handle_ask(ix_qa, f"Where can I claim {game.title}?")
+    msg = ix_qa.followup_messages[0]
+    assert "https://" in msg["content"]
+    assert msg["suppress_embeds"] is True
+    assert msg["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()

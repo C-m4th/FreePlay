@@ -21,6 +21,7 @@ from app.channels.formatting import (
     TELEGRAM_MESSAGE_MAX_VISIBLE,
     format_discord_catalog_reply,
     format_discord_embed,
+    format_discord_game_list_embeds,
     format_discord_latest,
     format_discord_qa_reply,
     format_telegram_alert,
@@ -317,6 +318,43 @@ def test_latest_formatting_caps_to_six_telegram_and_five_discord() -> None:
     assert "No active free PC game giveaways" in (empty_dc.description or "")
     empty_gog = format_discord_latest([], total=0, store_slug="gog")
     assert empty_gog.description == "There are currently no active GOG giveaways in FreePlay."
+
+
+def test_discord_game_list_shortens_first_then_splits_to_two_embeds() -> None:
+    """5 long-summary games stay in 1 embed under budget; tighter budget splits to <=2 embeds."""
+    long_games = [
+        _make_game(
+            id=i,
+            title=f"Long Discord Game {i}",
+            normalized_title=f"long discord game {i}",
+            store="steam",
+            claim_url=f"https://www.gamerpower.com/open/dc-long-{i}",
+            ai_summary="Detailed spoiler-free tactical overview. " * 22,
+            ai_is_fallback=False,
+        )
+        for i in range(1, 6)
+    ]
+
+    single = format_discord_game_list_embeds(long_games, total=8, store_slug="steam")
+    assert len(single) == 1
+    assert len(single[0]) <= DISCORD_EMBED_MAX_TOTAL
+    assert len([f for f in single[0].fields if f.name != "\u200b"]) == 5
+    assert single[0].fields[-1].value == "Showing 5 of 8 active Steam giveaways."
+
+    split_embeds = format_discord_game_list_embeds(
+        long_games,
+        total=8,
+        store_slug="steam",
+        embed_budget=750,
+    )
+    assert len(split_embeds) == 2
+    for emb in split_embeds:
+        assert len(emb) <= 750
+    all_fields = [f for emb in split_embeds for f in emb.fields if f.name != "\u200b"]
+    assert len(all_fields) == 5
+    assert split_embeds[0].footer.text is None
+    assert split_embeds[-1].fields[-1].value == "Showing 5 of 8 active Steam giveaways."
+    assert split_embeds[-1].footer.text == AI_DISCLAIMER
 
 
 def test_qa_reply_formatting_filters_urls_escapes_mentions_and_keeps_disclaimer() -> None:

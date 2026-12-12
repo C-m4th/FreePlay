@@ -66,7 +66,17 @@ DISCORD_DESCRIPTION_LIMIT = 4096  # Discord Embed API limit: 4096
 DISCORD_FIELD_VALUE_LIMIT = 1024  # Discord Embed API limit: 1024
 DISCORD_FOOTER_LIMIT = 2048  # Discord Embed API limit: 2048
 DISCORD_EMBED_MAX_TOTAL = 5800  # Discord Embed API limit: 6000
+DISCORD_LIST_MAX_EMBEDS = 2
 DISCORD_MESSAGE_MAX_CHARS = 1950  # Discord message content limit: 2000
+
+_DISCORD_SUMMARY_LADDER: tuple[tuple[int, int], ...] = (
+    (300, 120),
+    (180, 100),
+    (100, 90),
+    (50, 80),
+    (0, 80),
+    (0, 60),
+)
 
 _HTML_TAG_RE = re.compile(r"</?(?:b|i|code|a(?:\s+[^>]*)?)>")
 _PAREN_CONTENT_RE = re.compile(r"\(([^)]+)\)")
@@ -647,14 +657,74 @@ def format_discord_embed(
     return embed
 
 
-def format_discord_latest(
+def _pack_discord_embeds(
+    title_text: str,
+    item_fields: Sequence[tuple[str, str]],
+    *,
+    showing: str | None,
+    disclaimer: str,
+    embed_budget: int,
+    embed_limit: int,
+) -> list[discord.Embed] | None:
+    """Pack whole item fields into 1..embed_limit Rich Embeds within Discord character limits."""
+    safe_title = _truncate_plain(escape_discord_text(title_text), DISCORD_TITLE_LIMIT)
+    safe_footer = _truncate_plain(disclaimer, DISCORD_FOOTER_LIMIT)
+
+    def _new_embed() -> discord.Embed:
+        return discord.Embed(title=safe_title, color=discord.Color.from_rgb(34, 197, 94))
+
+    embeds: list[discord.Embed] = [_new_embed()]
+    for field_name, field_value in item_fields:
+        clipped_name = _truncate_plain(field_name, DISCORD_TITLE_LIMIT)
+        clipped_val = _truncate_plain(field_value, DISCORD_FIELD_VALUE_LIMIT)
+        field_cost = len(clipped_name) + len(clipped_val)
+        if len(_new_embed()) + field_cost > embed_budget:
+            return None
+        current = embeds[-1]
+        if len(current) + field_cost <= embed_budget and len(current.fields) < 25:
+            current.add_field(name=clipped_name, value=clipped_val, inline=False)
+            continue
+        if len(embeds) >= embed_limit:
+            return None
+        next_embed = _new_embed()
+        next_embed.add_field(name=clipped_name, value=clipped_val, inline=False)
+        embeds.append(next_embed)
+
+    last = embeds[-1]
+    if showing:
+        clipped_showing = _truncate_plain(showing, DISCORD_FIELD_VALUE_LIMIT)
+        showing_cost = 1 + len(clipped_showing)
+        if len(last) + showing_cost + len(safe_footer) > embed_budget or len(last.fields) >= 25:
+            if len(embeds) >= embed_limit:
+                return None
+            last = _new_embed()
+            embeds.append(last)
+        if len(last) + showing_cost + len(safe_footer) > embed_budget:
+            return None
+        last.add_field(name="\u200b", value=clipped_showing, inline=False)
+
+    if len(last) + len(safe_footer) > embed_budget:
+        if len(embeds) >= embed_limit:
+            return None
+        last = _new_embed()
+        embeds.append(last)
+        if len(last) + len(safe_footer) > embed_budget:
+            return None
+
+    last.set_footer(text=safe_footer)
+    return embeds
+
+
+def format_discord_game_list_embeds(
     games: Sequence[Game],
     *,
     total: int | None = None,
     store_slug: str | None = None,
     max_items: int = LATEST_MAX_GAMES,
-) -> discord.Embed:
-    """Build one Discord Rich Embed listing active giveaways (`/latest` and store commands)."""
+    embed_budget: int = DISCORD_EMBED_MAX_TOTAL,
+    max_embeds: int = DISCORD_LIST_MAX_EMBEDS,
+) -> list[discord.Embed]:
+    """Build 1 (or up to 2 if still too long) Rich Embeds for Discord game lists."""
     selected = list(games)[:max_items]
     resolved_total = len(games) if total is None else total
     if resolved_total <= 0 or not selected:
@@ -674,49 +744,97 @@ def format_discord_latest(
             color=discord.Color.from_rgb(100, 116, 139),
         )
         empty_embed.set_footer(text=_truncate_plain(TEMPLATE_DISCLAIMER, DISCORD_FOOTER_LIMIT))
-        return empty_embed
+        return [empty_embed]
 
     all_ai = all(bool(g.ai_summary and g.ai_summary.strip() and not g.ai_is_fallback) for g in selected)
     disclaimer = disclaimer_for(not all_ai)
     title_text = catalog_header(resolved_total, store_slug).rstrip(":")
-    embed = discord.Embed(
-        title=_truncate_plain(escape_discord_text(title_text), DISCORD_TITLE_LIMIT),
-        color=discord.Color.from_rgb(34, 197, 94),
-    )
-    embed.set_footer(text=_truncate_plain(disclaimer, DISCORD_FOOTER_LIMIT))
-
-    for idx, game in enumerate(selected, start=1):
-        if not is_safe_https_url(game.claim_url):
-            continue
-        title, summary, _tags, _platform, expiry, worth, store_name, _fb, _disc = (
-            _resolve_card_fields(game)
-        )
-        field_name = _truncate_plain(
-            f"{idx}. {escape_discord_text(title)}",
-            DISCORD_TITLE_LIMIT,
-        )
-        worth_text = f" | Worth: {escape_discord_text(worth)}" if worth else ""
-        snippet = _truncate_plain(escape_discord_text(summary), 160)
-        claim_line = f"[Claim Now]({game.claim_url.strip()}) | Source: {_discord_source_value(game)}"
-        lines = [
-            f"**{escape_discord_text(store_name)}**{worth_text} — Ends: {escape_discord_text(expiry)}",
-            snippet,
-            claim_line,
-        ]
-        value = _truncate_plain("\n".join(line for line in lines if line), 900)
-        if len(embed) + len(field_name) + len(value) > DISCORD_EMBED_MAX_TOTAL:
-            value = _truncate_plain(
-                f"**{escape_discord_text(store_name)}**\n{claim_line}",
-                max(0, DISCORD_EMBED_MAX_TOTAL - len(embed) - len(field_name)),
-            )
-        if value:
-            embed.add_field(name=field_name, value=value, inline=False)
-
     showing = list_showing_note(resolved_total, len(selected), store_slug)
-    if showing and len(embed) + len(showing) + 1 <= DISCORD_EMBED_MAX_TOTAL:
-        embed.add_field(name="\u200b", value=showing, inline=False)
 
-    return embed
+    def _build_fields(snippet_cap: int, title_cap: int) -> list[tuple[str, str]]:
+        fields: list[tuple[str, str]] = []
+        for idx, game in enumerate(selected, start=1):
+            if not is_safe_https_url(game.claim_url):
+                continue
+            title, summary, _tags, _platform, expiry, worth, store_name, _fb, _disc = (
+                _resolve_card_fields(game)
+            )
+            field_name = _truncate_plain(
+                f"{idx}. {escape_discord_text(title)}",
+                min(title_cap, DISCORD_TITLE_LIMIT),
+            )
+            worth_text = f" | Worth: {escape_discord_text(worth)}" if worth else ""
+            snippet = (
+                _truncate_plain(escape_discord_text(summary), snippet_cap)
+                if snippet_cap > 0 and summary
+                else ""
+            )
+            claim_line = (
+                f"[Claim Now]({game.claim_url.strip()}) | Source: {_discord_source_value(game)}"
+            )
+            lines = [
+                f"**{escape_discord_text(store_name)}**{worth_text} — Ends: {escape_discord_text(expiry)}",
+                snippet,
+                claim_line,
+            ]
+            fields.append((field_name, _truncate_plain("\n".join(line for line in lines if line), 900)))
+        return fields
+
+    if not _build_fields(0, 80):
+        empty_embed = discord.Embed(
+            title=catalog_header(0, store_slug).rstrip(":"),
+            description=catalog_zero_match_message(store_slug)
+            if store_slug
+            else "No active free PC game giveaways are listed right now. Check back later.",
+            color=discord.Color.from_rgb(100, 116, 139),
+        )
+        empty_embed.set_footer(text=_truncate_plain(TEMPLATE_DISCLAIMER, DISCORD_FOOTER_LIMIT))
+        return [empty_embed]
+
+    # Shorten summaries first to keep lists in 1 embed; split up to max_embeds only if still too long.
+    for embed_limit in (1, max_embeds):
+        for snippet_cap, title_cap in _DISCORD_SUMMARY_LADDER:
+            fields = _build_fields(snippet_cap, title_cap)
+            packed = _pack_discord_embeds(
+                title_text,
+                fields,
+                showing=showing,
+                disclaimer=disclaimer,
+                embed_budget=embed_budget,
+                embed_limit=embed_limit,
+            )
+            if packed is not None:
+                return packed
+
+    fallback_fields = _build_fields(0, 50)
+    packed = _pack_discord_embeds(
+        title_text,
+        fallback_fields[:max_items],
+        showing=showing,
+        disclaimer=disclaimer,
+        embed_budget=DISCORD_EMBED_MAX_TOTAL,
+        embed_limit=max_embeds,
+    )
+    if packed is not None:
+        return packed
+    return [discord.Embed(title=_truncate_plain(escape_discord_text(title_text), DISCORD_TITLE_LIMIT))]
+
+
+def format_discord_latest(
+    games: Sequence[Game],
+    *,
+    total: int | None = None,
+    store_slug: str | None = None,
+    max_items: int = LATEST_MAX_GAMES,
+) -> discord.Embed:
+    """Build one Discord Rich Embed listing active giveaways (`/latest` and store commands)."""
+    return format_discord_game_list_embeds(
+        games,
+        total=total,
+        store_slug=store_slug,
+        max_items=max_items,
+        max_embeds=1,
+    )[0]
 
 
 def format_discord_qa_reply(

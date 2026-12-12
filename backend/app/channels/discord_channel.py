@@ -27,7 +27,7 @@ from app.channels.base import (
 )
 from app.channels.formatting import (
     format_discord_embed,
-    format_discord_latest,
+    format_discord_game_list_embeds,
     format_discord_qa_reply,
     match_friendly_greeting,
     match_vague_catalog_query,
@@ -410,6 +410,7 @@ class DiscordChannel(Channel):
         if not self._rate_limiter.allow(f"discord:{user_id}"):
             await interaction.followup.send(
                 content="You're asking questions too quickly. Please wait a minute and try again.",
+                suppress_embeds=True,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             return
@@ -421,6 +422,7 @@ class DiscordChannel(Channel):
             )
             await interaction.followup.send(
                 content=rendered_feedback,
+                suppress_embeds=True,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             return
@@ -428,6 +430,7 @@ class DiscordChannel(Channel):
         if (quick_reply := match_friendly_greeting(question) or match_vague_catalog_query(question)):
             await interaction.followup.send(
                 content=quick_reply,
+                suppress_embeds=True,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             return
@@ -455,6 +458,7 @@ class DiscordChannel(Channel):
         )
         await interaction.followup.send(
             content=rendered,
+            suppress_embeds=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
@@ -464,7 +468,7 @@ class DiscordChannel(Channel):
         *,
         store_slug: str | None,
     ) -> None:
-        """Query active games for an optional store slug and send a shared Rich Embed list."""
+        """Query active games for an optional store slug and send Rich Embed list part(s)."""
         list_cap = self._settings.discord_list_max_items
         with session_scope(self._session_factory) as session:
             games, total = GameRepository.list_games(
@@ -473,16 +477,17 @@ class DiscordChannel(Channel):
                 active_only=True,
                 limit=list_cap,
             )
-            embed = format_discord_latest(
+            embeds = format_discord_game_list_embeds(
                 games,
                 total=total,
                 store_slug=store_slug,
                 max_items=list_cap,
             )
-        await interaction.followup.send(
-            embed=embed,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+        for embed in embeds:
+            await interaction.followup.send(
+                embed=embed,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
 
     async def handle_latest(
         self,
