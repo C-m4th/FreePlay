@@ -20,6 +20,7 @@ htmlcov/
 *.sqlite
 *.sqlite3
 *.log
+backups/
 
 # Frontend & OS artifacts
 node_modules/
