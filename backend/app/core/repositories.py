@@ -5,18 +5,31 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.ingestion.base import NormalizedGame
-from app.ingestion.dedup import merge_string_lists
-from app.ingestion.normalizer import canonicalize_store_filter
+from app.ingestion.dedup import (
+    SOURCE_PRIORITY,
+    merge_string_lists,
+    stores_are_compatible,
+)
+from app.ingestion.normalizer import (
+    GENERIC_STORES,
+    canonicalize_store_filter,
+    extract_gamerpower_slug,
+    is_gamerpower_attributed_metadata,
+    normalize_title,
+)
 from app.models.ai_call_log import AICallLog
 from app.models.audit_log import AuditLog
 from app.models.broadcast_log import BroadcastLog
 from app.models.game import Game, utc_now
 from app.models.subscriber import Subscriber
+
+MERGED_DUPLICATE_EVENT_TYPE = "dedup.duplicate_merged"
+MERGED_DUPLICATE_REASON = "duplicate_merged"
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -43,28 +56,103 @@ class GameRepository:
         return session.get(Game, game_id)
 
     @staticmethod
+    def list_merged_duplicate_ids(session: Session) -> set[int]:
+        """Return Game IDs marked expired by duplicate repair (so stats can exclude them)."""
+        stmt = select(AuditLog.details).where(AuditLog.event_type == MERGED_DUPLICATE_EVENT_TYPE)
+        merged_ids: set[int] = set()
+        for details in session.scalars(stmt).all():
+            if not isinstance(details, dict):
+                continue
+            raw_id = details.get("duplicate_id")
+            if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+                merged_ids.add(raw_id)
+            elif isinstance(raw_id, str) and raw_id.strip().isdigit():
+                merged_ids.add(int(raw_id.strip()))
+        return merged_ids
+
+    @classmethod
+    def is_merged_duplicate(cls, session: Session, game_id: int) -> bool:
+        """Return True when audit_logs records game_id as a merged duplicate."""
+        return game_id in cls.list_merged_duplicate_ids(session)
+
+    @staticmethod
     def find_by_dedup_keys(
         session: Session,
         *,
         store: str,
         normalized_title: str,
         claim_url_hash: str,
+        claim_url: str | None = None,
+        source: str | None = None,
+        source_attribution: str | None = None,
     ) -> Game | None:
-        """Find an existing Game matching either claim_url_hash or (store, normalized_title)."""
-        stmt = (
-            select(Game)
-            .where(
-                or_(
-                    Game.claim_url_hash == claim_url_hash,
-                    and_(
-                        Game.store == store,
-                        Game.normalized_title == normalized_title,
-                    ),
-                )
+        """Gather candidate matches across all dedup keys, preferring active canonical rows."""
+        candidates_by_id: dict[int, Game] = {}
+
+        # Key 1: exact canonical URL hash.
+        if claim_url_hash:
+            for row in session.scalars(
+                select(Game).where(Game.claim_url_hash == claim_url_hash)
+            ).all():
+                candidates_by_id[row.id] = row
+
+        # Key 2: shared non-sentinel GamerPower slug (/open/<slug> vs /<slug>).
+        incoming_slug = extract_gamerpower_slug(claim_url)
+        if incoming_slug:
+            slug_rows = session.scalars(
+                select(Game).where(Game.claim_url.ilike(f"%gamerpower.com/%{incoming_slug}%"))
+            ).all()
+            for row in slug_rows:
+                if extract_gamerpower_slug(row.claim_url) == incoming_slug:
+                    candidates_by_id[row.id] = row
+
+        # Keys 3 & 4: exact canonical title within same store or across compatible/GP stores.
+        clean_norm = (normalized_title or "").strip()
+        if clean_norm:
+            incoming_gp = is_gamerpower_attributed_metadata(
+                source=source,
+                source_attribution=source_attribution,
+                claim_url=claim_url,
             )
-            .order_by(Game.id.asc())
+            title_rows = session.scalars(
+                select(Game).where(
+                    or_(
+                        Game.normalized_title == clean_norm,
+                        Game.normalized_title.like(f"{clean_norm} %"),
+                    )
+                )
+            ).all()
+            for row in title_rows:
+                row_matches_title = (
+                    row.normalized_title == clean_norm
+                    or normalize_title(row.title) == clean_norm
+                )
+                if not row_matches_title:
+                    continue
+                row_gp = is_gamerpower_attributed_metadata(
+                    source=row.source,
+                    source_attribution=row.source_attribution,
+                    claim_url=row.claim_url,
+                )
+                if row.store == store or stores_are_compatible(
+                    row.store,
+                    store,
+                    both_gamerpower=(incoming_gp and row_gp),
+                ):
+                    candidates_by_id[row.id] = row
+
+        if not candidates_by_id:
+            return None
+
+        ordered = sorted(
+            candidates_by_id.values(),
+            key=lambda row: (
+                0 if row.status == "active" else 1,
+                -SOURCE_PRIORITY.get(row.source, 0),
+                row.id,
+            ),
         )
-        return session.scalars(stmt).first()
+        return ordered[0]
 
     @staticmethod
     def upsert_game(
@@ -80,6 +168,9 @@ class GameRepository:
             store=item.store,
             normalized_title=item.normalized_title,
             claim_url_hash=item.claim_url_hash,
+            claim_url=item.claim_url,
+            source=item.source,
+            source_attribution=item.source_attribution,
         )
 
         if existing is None:
@@ -114,11 +205,14 @@ class GameRepository:
                     store=item.store,
                     normalized_title=item.normalized_title,
                     claim_url_hash=item.claim_url_hash,
+                    claim_url=item.claim_url,
+                    source=item.source,
+                    source_attribution=item.source_attribution,
                 )
                 if existing is None:
                     raise
 
-        changed = GameRepository._merge_existing_game(existing, item, cutoff=cutoff)
+        changed = GameRepository._merge_existing_game(session, existing, item, cutoff=cutoff)
         if changed:
             existing.updated_at = cutoff
             session.flush()
@@ -127,28 +221,42 @@ class GameRepository:
 
     @staticmethod
     def _merge_existing_game(
+        session: Session,
         existing: Game,
         item: NormalizedGame,
         *,
         cutoff: datetime,
     ) -> bool:
-        changed = False
+        # Never reactivate or mutate rows archived as merged duplicates.
+        if existing.status == "expired" and GameRepository.is_merged_duplicate(
+            session, existing.id
+        ):
+            return False
 
-        if not existing.image_url and item.image_url:
+        changed = False
+        incoming_prio = SOURCE_PRIORITY.get(item.source, 0)
+        existing_prio = SOURCE_PRIORITY.get(existing.source, 0)
+        higher_source = incoming_prio > existing_prio
+        same_source = existing.source == item.source
+
+        if item.image_url and (not existing.image_url or higher_source) and existing.image_url != item.image_url:
             existing.image_url = item.image_url
             changed = True
 
-        if not existing.worth and item.worth:
+        if item.worth and (not existing.worth or higher_source) and existing.worth != item.worth:
             existing.worth = item.worth
             changed = True
 
-        if not existing.min_specs and item.min_specs:
+        if item.min_specs and (not existing.min_specs or higher_source) and existing.min_specs != item.min_specs:
             existing.min_specs = item.min_specs
             changed = True
 
         if item.description_raw and (
             not existing.description_raw
-            or (existing.source == item.source and existing.description_raw != item.description_raw)
+            or (
+                (same_source or higher_source)
+                and existing.description_raw != item.description_raw
+            )
         ):
             existing.description_raw = item.description_raw
             changed = True
@@ -156,21 +264,56 @@ class GameRepository:
         if item.end_date is not None:
             incoming_end = _as_utc(item.end_date)
             existing_end = _as_utc(existing.end_date) if existing.end_date is not None else None
-            if existing_end is None or (
-                existing.source == item.source and existing_end != incoming_end
-            ):
+            if existing_end is None or ((same_source or higher_source) and existing_end != incoming_end):
                 existing.end_date = incoming_end
                 changed = True
 
-        merged_genres = merge_string_lists(existing.genres or [], item.genres)
+        genre_args = (item.genres, existing.genres or []) if higher_source else (existing.genres or [], item.genres)
+        merged_genres = merge_string_lists(*genre_args)
         if merged_genres != list(existing.genres or []):
             existing.genres = merged_genres
             changed = True
 
-        merged_platforms = merge_string_lists(existing.platforms or [], item.platforms)
+        platform_args = (
+            (item.platforms, existing.platforms or [])
+            if higher_source
+            else (existing.platforms or [], item.platforms)
+        )
+        merged_platforms = merge_string_lists(*platform_args)
         if merged_platforms != list(existing.platforms or []):
             existing.platforms = merged_platforms
             changed = True
+
+        if higher_source:
+            if existing.source != item.source or existing.source_id != item.source_id:
+                existing.source = item.source
+                existing.source_id = item.source_id
+                changed = True
+            if item.source_attribution and existing.source_attribution != item.source_attribution:
+                existing.source_attribution = item.source_attribution
+                changed = True
+            if item.claim_url_hash != existing.claim_url_hash:
+                conflict_hash = session.scalars(
+                    select(Game.id).where(
+                        Game.claim_url_hash == item.claim_url_hash,
+                        Game.id != existing.id,
+                    )
+                ).first()
+                if conflict_hash is None:
+                    existing.claim_url = item.claim_url
+                    existing.claim_url_hash = item.claim_url_hash
+                    changed = True
+            if existing.store in GENERIC_STORES and item.store not in GENERIC_STORES:
+                conflict_store_title = session.scalars(
+                    select(Game.id).where(
+                        Game.store == item.store,
+                        Game.normalized_title == existing.normalized_title,
+                        Game.id != existing.id,
+                    )
+                ).first()
+                if conflict_store_title is None:
+                    existing.store = item.store
+                    changed = True
 
         incoming_end_utc = _as_utc(item.end_date) if item.end_date is not None else None
         if incoming_end_utc is not None and incoming_end_utc <= cutoff:

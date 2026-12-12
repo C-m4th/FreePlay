@@ -7,6 +7,7 @@ import pytest
 from app.ingestion.base import RawGameItem
 from app.ingestion.normalizer import (
     canonicalize_store_filter,
+    extract_gamerpower_slug,
     normalize_raw_item,
     normalize_store,
     normalize_title,
@@ -119,3 +120,50 @@ def test_normalize_raw_item_strips_html_and_computes_status() -> None:
     assert normalized.description_raw == "Great RPG!"
     assert normalized.platforms == ["PC", "Steam"]
     assert normalized.status == "expired"
+
+
+def test_normalize_title_store_and_gamerpower_slug_for_cross_source_dedup() -> None:
+    """Strips (itchio)/(Stove) tags, prefers specific stores over generic hints, and extracts slugs."""
+    assert normalize_title("Will Glow the Wisp (itchio) Giveaway") == "will glow the wisp"
+    assert normalize_title("TTPK (Stove) Giveaway") == "ttpk"
+    assert normalize_title("Die Young (IndieGala) Giveaway") == "die young"
+    # Sequels, subtitles, and packs stay distinct.
+    assert normalize_title("Dying Light - Hellraid (Epic Games) Giveaway") == "dying light hellraid"
+    assert (
+        normalize_title("Dying Light: The Beast - Action Hero Essentials")
+        == "dying light the beast action hero essentials"
+    )
+    assert normalize_title("Portal 2") != normalize_title("Portal")
+
+    # Specific store in title overrides generic "PC, DRM-Free" / "PC" hints.
+    assert (
+        normalize_store(
+            "PC, DRM-Free",
+            title="Die Young (IndieGala) Giveaway",
+            platforms=["PC", "DRM-Free"],
+        )
+        == "indiegala"
+    )
+    assert (
+        normalize_store(
+            "PC",
+            title="Will Glow the Wisp (itchio) Giveaway",
+            platforms=["PC"],
+        )
+        == "itch"
+    )
+    assert normalize_store("PC", title="TTPK (Stove) Giveaway", platforms=["PC"]) == "stove"
+    assert canonicalize_store_filter("itchio") == "itch"
+    assert canonicalize_store_filter("stove") == "stove"
+
+    # GamerPower slug normalizes /open/<slug> and /<slug>, rejecting sentinels and external domains.
+    assert (
+        extract_gamerpower_slug("https://www.gamerpower.com/open/will-glow-the-wisp-itchio")
+        == "will-glow-the-wisp-itchio"
+    )
+    assert (
+        extract_gamerpower_slug("https://www.gamerpower.com/will-glow-the-wisp-itchio")
+        == "will-glow-the-wisp-itchio"
+    )
+    assert extract_gamerpower_slug("https://www.gamerpower.com/open/n-a") is None
+    assert extract_gamerpower_slug("https://store.steampowered.com/app/12345") is None

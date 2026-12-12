@@ -1,13 +1,13 @@
 """Normalization helpers for giveaway titles, stores, URLs, prices, and dates."""
 
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 import hashlib
 import html
-from html.parser import HTMLParser
 import logging
 import re
 import unicodedata
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from app.ingestion.base import NormalizedGame, RawGameItem
@@ -15,6 +15,8 @@ from app.ingestion.base import NormalizedGame, RawGameItem
 logger = logging.getLogger("freeplay.ingestion.normalizer")
 
 _LEADING_PROMO_RE = re.compile(r"^(?:free|giveaway)\s*:\s*", re.IGNORECASE)
+
+GENERIC_STORES: frozenset[str] = frozenset({"pc", "drm-free"})
 
 _TAG_TERMS = (
     r"epic\s+games\s+store|"
@@ -27,7 +29,9 @@ _TAG_TERMS = (
     r"pc|"
     r"windows|"
     r"itch\.io|"
+    r"itchio|"
     r"itch|"
+    r"stove|"
     r"ubisoft\s+connect|"
     r"ubisoft|"
     r"uplay|"
@@ -89,7 +93,7 @@ _STORE_PATTERNS: tuple[tuple[str, re.Pattern[str], tuple[str, ...]], ...] = (
     ),
     (
         "itch",
-        re.compile(r"\b(?:itch(?:\.io)?)\b", re.IGNORECASE),
+        re.compile(r"\b(?:itch(?:\.?io)?)\b", re.IGNORECASE),
         ("itch.io",),
     ),
     (
@@ -136,6 +140,11 @@ _STORE_PATTERNS: tuple[tuple[str, re.Pattern[str], tuple[str, ...]], ...] = (
         "microsoft",
         re.compile(r"\b(?:microsoft\s*store|xbox\s*pc)\b", re.IGNORECASE),
         ("microsoft.com", "xbox.com"),
+    ),
+    (
+        "stove",
+        re.compile(r"\bstove\b", re.IGNORECASE),
+        ("onstove.com", "store.onstove.com"),
     ),
     (
         "drm-free",
@@ -258,29 +267,95 @@ def normalize_store(
     claim_url: str = "",
     platforms: list[str] | None = None,
 ) -> str:
-    """Resolve a canonical store slug from hints, platforms, title, or claim URL."""
+    """Resolve a canonical store slug, preferring specific stores over generic hints."""
+    generic_fallback: str | None = None
+
     if store_hint:
         matched = _match_store_text(store_hint)
         if matched:
-            return matched
+            if matched not in GENERIC_STORES:
+                return matched
+            generic_fallback = matched
 
     if platforms:
         for platform in platforms:
             matched = _match_store_text(platform)
             if matched:
-                return matched
+                if matched not in GENERIC_STORES:
+                    return matched
+                if generic_fallback is None:
+                    generic_fallback = matched
 
     if title:
         matched = _match_store_text(title)
         if matched:
-            return matched
+            if matched not in GENERIC_STORES:
+                return matched
+            if generic_fallback is None:
+                generic_fallback = matched
 
     if claim_url:
         matched = _match_store_host(claim_url)
         if matched:
-            return matched
+            if matched not in GENERIC_STORES:
+                return matched
+            if generic_fallback is None:
+                generic_fallback = matched
 
-    return "pc"
+    return generic_fallback or "pc"
+
+
+_GAMERPOWER_SENTINEL_SLUGS = frozenset(
+    {"", "n-a", "na", "none", "null", "giveaways", "rss", "api"}
+)
+
+
+def _is_gamerpower_host(host: str | None) -> bool:
+    if not host:
+        return False
+    lowered = host.strip().lower().rstrip(".")
+    return lowered == "gamerpower.com" or lowered.endswith(".gamerpower.com")
+
+
+def extract_gamerpower_slug(url: str | None) -> str | None:
+    """Return canonical GamerPower giveaway slug (/open/<slug> or /<slug>), excluding sentinels."""
+    if not url or not isinstance(url, str):
+        return None
+    cleaned = url.strip()
+    if not cleaned:
+        return None
+    try:
+        parts = urlsplit(cleaned)
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in {"http", "https"} or not _is_gamerpower_host(parts.hostname):
+        return None
+    path = (parts.path or "").strip("/").lower()
+    if path.startswith("open/"):
+        path = path[len("open/") :].strip("/")
+    if not path or "/" in path or path in _GAMERPOWER_SENTINEL_SLUGS:
+        return None
+    return path
+
+
+def is_gamerpower_attributed_metadata(
+    *,
+    source: str | None,
+    source_attribution: str | None,
+    claim_url: str | None,
+) -> bool:
+    """Return True when stored metadata indicates GamerPower API or gamerpower.com RSS origin."""
+    if (source or "").strip().lower() == "gamerpower":
+        return True
+    if extract_gamerpower_slug(claim_url) is not None:
+        return True
+    if claim_url:
+        try:
+            if _is_gamerpower_host(urlsplit(claim_url.strip()).hostname):
+                return True
+        except ValueError:
+            pass
+    return "gamerpower.com" in (source_attribution or "").lower()
 
 
 def canonicalize_store_filter(store_query: str) -> str:
