@@ -746,19 +746,20 @@ def format_discord_game_list_embeds(
         empty_embed.set_footer(text=_truncate_plain(TEMPLATE_DISCLAIMER, DISCORD_FOOTER_LIMIT))
         return [empty_embed]
 
-    all_ai = all(bool(g.ai_summary and g.ai_summary.strip() and not g.ai_is_fallback) for g in selected)
-    disclaimer = disclaimer_for(not all_ai)
     title_text = catalog_header(resolved_total, store_slug).rstrip(":")
     showing = list_showing_note(resolved_total, len(selected), store_slug)
 
-    def _build_fields(snippet_cap: int, title_cap: int) -> list[tuple[str, str]]:
+    def _build_fields(snippet_cap: int, title_cap: int) -> tuple[list[tuple[str, str]], bool]:
         fields: list[tuple[str, str]] = []
+        has_ai_summary = False
         for idx, game in enumerate(selected, start=1):
             if not is_safe_https_url(game.claim_url):
                 continue
-            title, summary, _tags, _platform, expiry, worth, store_name, _fb, _disc = (
+            title, summary, _tags, _platform, expiry, worth, store_name, is_fb, _disc = (
                 _resolve_card_fields(game)
             )
+            if snippet_cap > 0 and summary and not is_fb:
+                has_ai_summary = True
             field_name = _truncate_plain(
                 f"{idx}. {escape_discord_text(title)}",
                 min(title_cap, DISCORD_TITLE_LIMIT),
@@ -778,9 +779,10 @@ def format_discord_game_list_embeds(
                 claim_line,
             ]
             fields.append((field_name, _truncate_plain("\n".join(line for line in lines if line), 900)))
-        return fields
+        return fields, has_ai_summary
 
-    if not _build_fields(0, 80):
+    probe_fields, _ = _build_fields(0, 80)
+    if not probe_fields:
         empty_embed = discord.Embed(
             title=catalog_header(0, store_slug).rstrip(":"),
             description=catalog_zero_match_message(store_slug)
@@ -794,7 +796,8 @@ def format_discord_game_list_embeds(
     # Shorten summaries first to keep lists in 1 embed; split up to max_embeds only if still too long.
     for embed_limit in (1, max_embeds):
         for snippet_cap, title_cap in _DISCORD_SUMMARY_LADDER:
-            fields = _build_fields(snippet_cap, title_cap)
+            fields, has_ai_summary = _build_fields(snippet_cap, title_cap)
+            disclaimer = disclaimer_for(not has_ai_summary)
             packed = _pack_discord_embeds(
                 title_text,
                 fields,
@@ -806,12 +809,12 @@ def format_discord_game_list_embeds(
             if packed is not None:
                 return packed
 
-    fallback_fields = _build_fields(0, 50)
+    fallback_fields, _ = _build_fields(0, 50)
     packed = _pack_discord_embeds(
         title_text,
         fallback_fields[:max_items],
         showing=showing,
-        disclaimer=disclaimer,
+        disclaimer=TEMPLATE_DISCLAIMER,
         embed_budget=DISCORD_EMBED_MAX_TOTAL,
         embed_limit=max_embeds,
     )
@@ -983,12 +986,15 @@ def format_discord_catalog_reply(
     header = f"**{escape_discord_text(catalog_header(total, store_slug))}**"
     more = catalog_more_line(total, len(selected), store_slug)
 
-    def _build_body(snippet_cap: int) -> str:
+    def _build_body(snippet_cap: int) -> tuple[str, bool]:
         blocks: list[str] = []
+        has_ai_summary = False
         for idx, game in enumerate(selected, start=1):
-            title, summary, _tags, _platform, expiry, worth, store_name, _fb, _disc = (
+            title, summary, _tags, _platform, expiry, worth, store_name, is_fb, _disc = (
                 _resolve_card_fields(game)
             )
+            if snippet_cap > 0 and summary and not is_fb:
+                has_ai_summary = True
             short_title = escape_discord_text(_truncate_plain(title, 80))
             worth_text = f" | Worth: {escape_discord_text(worth)}" if worth else ""
             if is_safe_https_url(game.claim_url):
@@ -1012,13 +1018,15 @@ def format_discord_catalog_reply(
         parts = [header, "\n\n".join(blocks)]
         if more:
             parts.append(escape_discord_text(more))
-        return "\n\n".join(parts)
+        return "\n\n".join(parts), has_ai_summary
 
     for cap in (100, 40, 0):
-        body = _build_body(cap)
-        candidate = f"{body}\n\n{TEMPLATE_DISCLAIMER}"
+        body, has_ai = _build_body(cap)
+        disc = disclaimer_for(not has_ai)
+        candidate = f"{body}\n\n{disc}"
         if len(candidate) <= DISCORD_MESSAGE_MAX_CHARS:
             return candidate
     budget = max(0, DISCORD_MESSAGE_MAX_CHARS - len(TEMPLATE_DISCLAIMER) - 2)
-    clipped = _truncate_plain(_build_body(0), budget)
+    plain_body, _ = _build_body(0)
+    clipped = _truncate_plain(plain_body, budget)
     return f"{clipped}\n\n{TEMPLATE_DISCLAIMER}" if clipped else TEMPLATE_DISCLAIMER

@@ -735,3 +735,76 @@ async def test_discord_plain_link_replies_always_suppress_embeds(
     assert "https://" in msg["content"]
     assert msg["suppress_embeds"] is True
     assert msg["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
+
+
+async def test_discord_disclaimer_parity_across_ai_mixed_fallback_and_refusal(
+    ai_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """Discord lists & /ask use AI_DISCLAIMER for AI content, TEMPLATE_DISCLAIMER for fallback, REFUSAL_DISCLAIMER for refusals."""
+    factory = create_session_factory(db_engine)
+    with factory() as session:
+        make_game(
+            session,
+            source_id="disp-ai",
+            title="AI Powered Deal",
+            normalized_title="ai powered deal",
+            store="steam",
+            claim_url="https://www.gamerpower.com/open/disp-ai",
+            ai_summary="Concise AI-written overview for Steam.",
+            ai_is_fallback=False,
+        )
+        make_game(
+            session,
+            source_id="disp-det",
+            title="Deterministic Store Deal",
+            normalized_title="deterministic store deal",
+            store="epic",
+            claim_url="https://www.gamerpower.com/open/disp-det",
+            ai_summary=None,
+            ai_is_fallback=True,
+        )
+
+    sdk = FakeSDK(
+        respond(
+            '{"status":"answered","answer":"AI Powered Deal is on Steam.","cited_fields":["title","store"]}'
+        )
+    )
+    ch_ai = DiscordChannel(
+        _dc_settings(ai_settings),
+        session_factory=factory,
+        gemini_client=GeminiClient(ai_settings, sdk_client=sdk),
+        rate_limiter=SlidingWindowRateLimiter(max_requests=20, window_seconds=60.0),
+    )
+
+    # AI-enriched Steam list + mixed /latest -> AI_DISCLAIMER
+    ix_steam, ix_latest = _FakeInteraction(user_id=999040), _FakeInteraction(user_id=999040)
+    await ch_ai.handle_steam(ix_steam)
+    await ch_ai.handle_latest(ix_latest)
+    assert ix_steam.followup_messages[0]["embed"].footer.text == AI_DISCLAIMER
+    assert ix_latest.followup_messages[0]["embed"].footer.text == AI_DISCLAIMER
+
+    # Deterministic-only Epic list -> TEMPLATE_DISCLAIMER
+    ix_epic = _FakeInteraction(user_id=999040)
+    await ch_ai.handle_epicgames(ix_epic)
+    assert ix_epic.followup_messages[0]["embed"].footer.text == TEMPLATE_DISCLAIMER
+
+    # Grounded AI /ask -> AI_DISCLAIMER; refusal -> REFUSAL_DISCLAIMER
+    ix_ask = _FakeInteraction(user_id=999040)
+    await ch_ai.handle_ask(ix_ask, "Tell me about AI Powered Deal")
+    assert AI_DISCLAIMER in ix_ask.followup_messages[0]["content"]
+
+    ix_refuse = _FakeInteraction(user_id=999040)
+    await ch_ai.handle_ask(ix_refuse, "Write a poem")
+    assert REFUSAL_DISCLAIMER in ix_refuse.followup_messages[0]["content"]
+
+    # Deterministic Q&A fallback (no API key) -> TEMPLATE_DISCLAIMER
+    no_ai_settings = _dc_settings(ai_settings).model_copy(update={"gemini_api_key": None})
+    ch_fallback = DiscordChannel(
+        no_ai_settings,
+        session_factory=factory,
+        gemini_client=GeminiClient(no_ai_settings),
+    )
+    ix_fb = _FakeInteraction(user_id=999041)
+    await ch_fallback.handle_ask(ix_fb, "When does AI Powered Deal end?")
+    assert TEMPLATE_DISCLAIMER in ix_fb.followup_messages[0]["content"]

@@ -357,6 +357,30 @@ def test_discord_game_list_shortens_first_then_splits_to_two_embeds() -> None:
     assert split_embeds[-1].footer.text == AI_DISCLAIMER
 
 
+def test_discord_list_disclaimer_matches_rendered_ai_vs_template_content() -> None:
+    """Any rendered AI summary gets AI_DISCLAIMER; deterministic-only lists get TEMPLATE_DISCLAIMER."""
+    ai_game = _make_game(
+        id=1,
+        title="AI Summary Game",
+        normalized_title="ai summary game",
+        claim_url="https://www.gamerpower.com/open/ai-disc-1",
+        ai_summary="Verified AI summary for testing.",
+        ai_is_fallback=False,
+    )
+    det_game = _make_game(
+        id=2,
+        title="Store Data Game",
+        normalized_title="store data game",
+        claim_url="https://www.gamerpower.com/open/ai-disc-2",
+        ai_summary=None,
+        ai_is_fallback=True,
+    )
+
+    assert format_discord_game_list_embeds([ai_game])[0].footer.text == AI_DISCLAIMER
+    assert format_discord_game_list_embeds([ai_game, det_game])[0].footer.text == AI_DISCLAIMER
+    assert format_discord_game_list_embeds([det_game])[0].footer.text == TEMPLATE_DISCLAIMER
+
+
 def test_qa_reply_formatting_filters_urls_escapes_mentions_and_keeps_disclaimer() -> None:
     """Q&A formatters allow only stored claim_url, cap lengths, and keep exact disclaimer."""
     allowed = "https://store.epicgames.com/en-US/p/starfall"
