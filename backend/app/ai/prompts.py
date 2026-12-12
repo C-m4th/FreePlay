@@ -22,6 +22,9 @@ SUMMARY_SYSTEM_INSTRUCTION = (
     + _COMMON_RULES
     + " Write a 2-3 line NON-SPOILER summary (at most 400 characters) with no plot spoilers "
     "and never output any URL. "
+    "Dates, deadlines, and availability windows may come ONLY from the structured end_date field "
+    "— NEVER copy dates, playtest windows, or deadlines from the description. "
+    "If end_date is null, do NOT mention any calendar date or deadline in the summary and set expiry to null. "
     "Return up to 5 short genre_tags, a platform string (e.g. 'PC, Epic Games Store'), "
     "and an expiry string (or null if no end date is listed) taken strictly from the metadata."
 )

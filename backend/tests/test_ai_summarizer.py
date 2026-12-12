@@ -1,15 +1,18 @@
 """GameSummarizer: success, every failure mode, determinism, and description injection."""
 
+from datetime import UTC, datetime
+
 import pytest
-from app.ai.client import GeminiClient
-from app.ai.disclaimer import AI_DISCLAIMER, FALLBACK_DISCLAIMER
-from app.ai.summarizer import GameSummarizer
-from app.core.config import Settings
-from app.models import AICallLog
 from google.genai import errors as genai_errors
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.ai.client import GeminiClient
+from app.ai.disclaimer import AI_DISCLAIMER, FALLBACK_DISCLAIMER
+from app.ai.prompts import SUMMARY_SYSTEM_INSTRUCTION
+from app.ai.summarizer import GameSummarizer, has_ungrounded_summary_date
+from app.core.config import Settings
+from app.models import AICallLog
 from tests.ai_fakes import (
     VALID_SUMMARY_JSON,
     FakeSDK,
@@ -435,3 +438,94 @@ async def test_enrich_pending_retries_fallback_only_when_cooldown_inactive(
     assert fb_game.ai_is_fallback is False
     assert ok_game.ai_summary == "Already enriched non-fallback summary text."
     assert len(sdk.calls) == 2
+
+
+async def test_summarizer_enforces_end_date_only_rule_for_dunk_and_valid_dates(
+    ai_settings: Settings,
+    db_session: Session,
+) -> None:
+    """Dates from descriptions (DUNK Dec 6) are rejected cleanly while valid end_date dates pass."""
+    assert "only from the structured end_date field" in SUMMARY_SYSTEM_INSTRUCTION.lower()
+    assert "do not mention any calendar date or deadline" in SUMMARY_SYSTEM_INSTRUCTION.lower()
+
+    # Exact DUNK fixture: end_date=None, description has "until December 6".
+    dunk = make_game(
+        db_session,
+        source="rss",
+        source_id="dunk-18",
+        title="DUNK Playtest Steam Key Giveaway",
+        normalized_title="dunk playtest steam key",
+        store="steam",
+        worth=None,
+        end_date=None,
+        platforms=["PC"],
+        genres=["Sports", "Indie"],
+        description_raw="Claim free DUNK Closed Playtest Steam Key and join the playtest until December 6.",
+        claim_url="https://www.gamerpower.com/dunk-playtest-steam-key-giveaway",
+    )
+    copied_dunk_json = (
+        '{"summary": "Claim a free Steam key to join the DUNK closed playtest. '
+        'Experience the game and participate in the testing period available until December 6.", '
+        '"genre_tags": ["Sports", "Indie"], "platform": "PC", "expiry": "December 6"}'
+    )
+    summarizer, _sdk = _summarizer(ai_settings, respond(copied_dunk_json))
+    res = await summarizer.enrich_game(db_session, dunk)
+    db_session.commit()
+
+    assert res.is_fallback is True
+    assert res.fallback_reason == "output_guardrail: ungrounded_date"
+    assert res.expiry is None
+    assert "December 6" not in res.summary
+    assert "until December 6" not in (dunk.ai_summary or "")
+    assert "limited time" in res.summary
+
+    # False-positive checks: month-like words ("March", "May") without a day number pass when end_date=None.
+    clean_words_json = (
+        '{"summary": "March into chaotic co-op matches and may offer fun multiplayer action for free.", '
+        '"genre_tags": ["Sports"], "platform": "PC", "expiry": null}'
+    )
+    summarizer_ok, _ = _summarizer(ai_settings, respond(clean_words_json))
+    res_ok = await summarizer_ok.enrich_game(db_session, dunk, force=True)
+    assert res_ok.is_fallback is False
+
+    # Game WITH structured end_date: matching date passes, mismatched date is rejected.
+    dated_game = make_game(
+        db_session,
+        source_id="gp-wisp",
+        title="Will Glow the Wisp (itch.io) Giveaway",
+        normalized_title="will glow the wisp",
+        store="itch",
+        end_date=datetime(2027, 1, 5, 23, 59, tzinfo=UTC),
+        claim_url="https://www.gamerpower.com/open/will-glow-the-wisp-itchio",
+    )
+    matching_json = (
+        '{"summary": "Guide a glowing orb through neon mazes free until January 5, 2027.", '
+        '"genre_tags": ["Arcade"], "platform": "PC, Itch.io", "expiry": "January 5, 2027 23:59 UTC"}'
+    )
+    mismatch_json = (
+        '{"summary": "Guide a glowing orb through neon mazes free until December 6.", '
+        '"genre_tags": ["Arcade"], "platform": "PC, Itch.io", "expiry": "December 6"}'
+    )
+    s_match, _ = _summarizer(ai_settings, respond(matching_json))
+    assert (await s_match.summarize(dated_game, session=db_session)).is_fallback is False
+
+    s_mismatch, _ = _summarizer(ai_settings, respond(mismatch_json))
+    mismatched_res = await s_mismatch.summarize(dated_game, session=db_session, force=True)
+    assert mismatched_res.is_fallback is True
+    assert mismatched_res.fallback_reason == "output_guardrail: ungrounded_date"
+
+    # Stored summary with ungrounded date is NOT blindly reused even if ai_is_fallback=False.
+    dunk.ai_summary = "Join the testing period available until December 6."
+    dunk.ai_is_fallback = False
+    assert has_ungrounded_summary_date(dunk.ai_summary, dunk.end_date) is True
+    s_recheck, sdk_recheck = _summarizer(
+        ai_settings,
+        respond(
+            '{"summary": "Claim a free Steam key to join the DUNK closed playtest arcade action.", '
+            '"genre_tags": ["Sports"], "platform": "PC", "expiry": null}'
+        ),
+    )
+    rechecked = await s_recheck.summarize(dunk, session=db_session)
+    assert len(sdk_recheck.calls) == 1
+    assert rechecked.is_fallback is False
+    assert "December 6" not in rechecked.summary

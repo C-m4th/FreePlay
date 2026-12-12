@@ -2,9 +2,11 @@
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -30,6 +32,102 @@ logger = logging.getLogger("freeplay.ai.summarizer")
 
 TASK_TYPE = "summarize"
 _RETRYABLE_JSON_ERRORS = frozenset({ai_errors.INVALID_JSON, ai_errors.SCHEMA_VALIDATION})
+
+_MONTH_NUMBERS: dict[str, int] = {
+    "jan": 1,
+    "january": 1,
+    "feb": 2,
+    "february": 2,
+    "mar": 3,
+    "march": 3,
+    "apr": 4,
+    "april": 4,
+    "may": 5,
+    "jun": 6,
+    "june": 6,
+    "jul": 7,
+    "july": 7,
+    "aug": 8,
+    "august": 8,
+    "sep": 9,
+    "sept": 9,
+    "september": 9,
+    "oct": 10,
+    "october": 10,
+    "nov": 11,
+    "november": 11,
+    "dec": 12,
+    "december": 12,
+}
+_MONTH_NAMES_GROUP = "|".join(sorted(_MONTH_NUMBERS, key=len, reverse=True))
+_MONTH_DAY_RE = re.compile(
+    rf"\b(?P<month>{_MONTH_NAMES_GROUP})\.?\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?(?:\s*,?\s*(?P<year>20\d{{2}}))?\b",
+    re.IGNORECASE,
+)
+_DAY_MONTH_RE = re.compile(
+    rf"\b(?P<day>\d{{1,2}})(?:st|nd|rd|th)?(?:\s+of)?\s+(?P<month>{_MONTH_NAMES_GROUP})\.?(?:\s*,?\s*(?P<year>20\d{{2}}))?\b",
+    re.IGNORECASE,
+)
+_ISO_DATE_RE = re.compile(r"\b(?P<year>20\d{2})-(?P<month>\d{1,2})-(?P<day>\d{1,2})\b")
+_DEADLINE_SLASH_DATE_RE = re.compile(
+    r"\b(?:until|through|thru|before|by|ends?(?:\s+on)?|expires?(?:\s+on)?)\s+"
+    r"(?P<month>\d{1,2})/(?P<day>\d{1,2})(?:/(?P<year>20\d{2}))?\b",
+    re.IGNORECASE,
+)
+_DEADLINE_PHRASE_RE = re.compile(
+    rf"\b(?:available\s+until|valid\s+until|open\s+until|playtest\s+until|runs?\s+until|"
+    rf"until|through|thru|ends?\s+(?:on|by)?|expires?\s+(?:on|by)?)\s+(?:the\s+)?"
+    rf"(?:(?:{_MONTH_NAMES_GROUP})\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+    rf"tomorrow|tonight|\d{{1,2}}/\d{{1,2}}|20\d{{2}}-\d{{1,2}}-\d{{1,2}})",
+    re.IGNORECASE,
+)
+
+
+def has_ungrounded_summary_date(summary: str | None, end_date: datetime | None) -> bool:
+    """Return True when summary states a calendar date or deadline not grounded in end_date."""
+    text = (summary or "").strip()
+    if not text:
+        return False
+
+    extracted_dates: list[tuple[int | None, int, int]] = []
+    for match in _MONTH_DAY_RE.finditer(text):
+        month = _MONTH_NUMBERS.get(match.group("month").lower())
+        day = int(match.group("day"))
+        year = int(match.group("year")) if match.group("year") else None
+        if month and 1 <= day <= 31:
+            extracted_dates.append((year, month, day))
+
+    for match in _DAY_MONTH_RE.finditer(text):
+        month = _MONTH_NUMBERS.get(match.group("month").lower())
+        day = int(match.group("day"))
+        year = int(match.group("year")) if match.group("year") else None
+        if month and 1 <= day <= 31:
+            extracted_dates.append((year, month, day))
+
+    for match in _ISO_DATE_RE.finditer(text):
+        year = int(match.group("year"))
+        month = int(match.group("month"))
+        day = int(match.group("day"))
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            extracted_dates.append((year, month, day))
+
+    for match in _DEADLINE_SLASH_DATE_RE.finditer(text):
+        month = int(match.group("month"))
+        day = int(match.group("day"))
+        year = int(match.group("year")) if match.group("year") else None
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            extracted_dates.append((year, month, day))
+
+    if end_date is None:
+        return bool(extracted_dates or _DEADLINE_PHRASE_RE.search(text))
+
+    utc_end = (end_date.replace(tzinfo=UTC) if end_date.tzinfo is None else end_date).astimezone(UTC)
+    for year, month, day in extracted_dates:
+        if month != utc_end.month or day != utc_end.day:
+            return True
+        if year is not None and year != utc_end.year:
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -78,17 +176,26 @@ class GameSummarizer:
             injection_detected=False,
         )
 
-    async def summarize(self, game: Game, *, session: Session | None = None) -> SummaryResult:
-        if game.ai_summary and game.ai_summary.strip():
-            if not game.ai_is_fallback:
+    async def summarize(
+        self,
+        game: Game,
+        *,
+        session: Session | None = None,
+        force: bool = False,
+    ) -> SummaryResult:
+        if not force and game.ai_summary and game.ai_summary.strip():
+            if not game.ai_is_fallback and not has_ungrounded_summary_date(
+                game.ai_summary, game.end_date
+            ):
                 return self._summary_from_stored(game, is_fallback=False, fallback_reason=None)
-            active_cooldown = self._client.cooldown_kind
-            if active_cooldown is not None:
-                return self._summary_from_stored(
-                    game,
-                    is_fallback=True,
-                    fallback_reason=f"cooldown_active:{active_cooldown}",
-                )
+            if game.ai_is_fallback:
+                active_cooldown = self._client.cooldown_kind
+                if active_cooldown is not None:
+                    return self._summary_from_stored(
+                        game,
+                        is_fallback=True,
+                        fallback_reason=f"cooldown_active:{active_cooldown}",
+                    )
 
         started = time.perf_counter()
         metadata, injection_detected = build_game_metadata(game)
@@ -119,6 +226,8 @@ class GameSummarizer:
                 combined = f"{parsed.summary} {parsed.platform} {parsed.expiry or ''}"
                 if detect_prompt_injection(combined) or self._leaks_secret(combined):
                     raise AIError(ai_errors.OUTPUT_GUARDRAIL)
+                if has_ungrounded_summary_date(parsed.summary, game.end_date):
+                    raise AIError(ai_errors.OUTPUT_GUARDRAIL, detail="ungrounded_date")
                 output = parsed
                 reason = None
                 break
@@ -134,6 +243,7 @@ class GameSummarizer:
             output = build_fallback_summary(game)
         latency_ms = (time.perf_counter() - started) * 1000.0
         is_fallback = reason is not None
+        grounded_expiry = format_end_date(game.end_date)
 
         log_ai_call(
             session,
@@ -149,16 +259,22 @@ class GameSummarizer:
             summary=output.summary,
             genre_tags=list(output.genre_tags),
             platform=output.platform,
-            expiry=output.expiry,
+            expiry=grounded_expiry,
             is_fallback=is_fallback,
             fallback_reason=reason,
             latency_ms=latency_ms,
             injection_detected=injection_detected,
         )
 
-    async def enrich_game(self, session: Session, game: Game) -> SummaryResult:
+    async def enrich_game(
+        self,
+        session: Session,
+        game: Game,
+        *,
+        force: bool = False,
+    ) -> SummaryResult:
         """Summarize and persist onto the game row (flush only; caller commits)."""
-        result = await self.summarize(game, session=session)
+        result = await self.summarize(game, session=session, force=force)
         game.ai_summary = result.summary
         game.ai_genre_tags = list(result.genre_tags)
         game.ai_is_fallback = result.is_fallback

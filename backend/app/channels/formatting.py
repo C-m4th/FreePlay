@@ -44,6 +44,7 @@ from app.ai.fallback import (
     store_display_name,
 )
 from app.ai.guardrails import filter_urls, match_feedback_phrase, normalize_text
+from app.ai.summarizer import has_ungrounded_summary_date
 from app.models.game import Game
 
 GAMERPOWER_ATTRIBUTION_URL = "https://www.gamerpower.com"
@@ -197,7 +198,11 @@ def _resolve_card_fields(
     game: Game,
 ) -> tuple[str, str, list[str], str, str, str | None, str, bool, str]:
     """Extract sanitized display fields using stored AI summary or deterministic fallback."""
-    if game.ai_summary and game.ai_summary.strip():
+    if (
+        game.ai_summary
+        and game.ai_summary.strip()
+        and not has_ungrounded_summary_date(game.ai_summary, game.end_date)
+    ):
         raw_summary = game.ai_summary
         raw_tags = list(game.ai_genre_tags or game.genres or [])
         is_fallback = bool(game.ai_is_fallback)

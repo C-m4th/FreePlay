@@ -633,12 +633,35 @@ def test_store_display_derivation_and_redundant_platform_suppression() -> None:
     wot_lines = dc_list.fields[1].value.splitlines()
     assert len(wot_lines) == 2
     assert "**PC**" not in dc_list.fields[1].value
-    assert (
-        wot_lines[-1]
-        == "[Claim Now](https://www.gamerpower.com/world-of-tanks-holiday-ops-bonus-code-giveaway) "
+    assert dc_list.fields[1].value.splitlines()[-1] == (
+        "[Claim Now](https://www.gamerpower.com/world-of-tanks-holiday-ops-bonus-code-giveaway) "
         "· Source: [GamerPower](https://www.gamerpower.com)"
     )
     assert "· ·" not in (dc_list.fields[1].value or "")
+
+
+def test_formatting_shields_stored_summary_with_ungrounded_date() -> None:
+    """Stored summaries leaking past description dates fall back to store-data template on render."""
+    dunk = _make_game(
+        id=18,
+        title="DUNK Playtest Steam Key Giveaway",
+        normalized_title="dunk playtest steam key",
+        store="steam",
+        end_date=None,
+        worth=None,
+        platforms=["PC"],
+        ai_summary="Experience the game and participate in the testing period available until December 6.",
+        ai_is_fallback=False,
+    )
+    tg = format_telegram_alert(dunk)
+    dc = format_discord_embed(dunk)
+    tg_list = format_telegram_latest([dunk])
+    dc_list = format_discord_latest([dunk])
+
+    for rendered in (tg.text_html, tg_list, str(dc.to_dict()), str(dc_list.to_dict())):
+        assert "December 6" not in rendered
+        assert TEMPLATE_DISCLAIMER in rendered
+        assert AI_DISCLAIMER not in rendered
 
 
 def test_qa_reply_formatting_filters_urls_escapes_mentions_and_keeps_disclaimer() -> None:
