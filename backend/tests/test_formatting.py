@@ -559,6 +559,88 @@ def test_discord_channel_pointer_config_only_placement_and_neutralization() -> N
     assert "@\u200beveryone" in qa_reply
 
 
+def test_store_display_derivation_and_redundant_platform_suppression() -> None:
+    """Generic stores derive label from title suffix without DB mutation; Store==Platform is hidden."""
+    indiegala = _make_game(
+        id=1,
+        title="Die Young (IndieGala) Giveaway",
+        normalized_title="die young",
+        store="drm-free",
+        platforms=["PC", "DRM-Free"],
+        worth="$19.99",
+        end_date=None,
+        claim_url="https://www.gamerpower.com/open/die-young",
+        ai_summary=None,
+    )
+    stove = _make_game(
+        id=2,
+        title="TTPK (Stove) Giveaway",
+        normalized_title="ttpk",
+        store="pc",
+        platforms=["PC"],
+        worth="$2.99",
+        end_date=None,
+        claim_url="https://www.gamerpower.com/open/ttpk-stove-giveaway",
+        ai_summary=None,
+    )
+    itch_generic = _make_game(
+        id=3,
+        title="Will Glow the Wisp (itchio) Giveaway",
+        normalized_title="will glow the wisp",
+        store="pc",
+        platforms=["PC"],
+        worth=None,
+        end_date=None,
+        claim_url="https://www.gamerpower.com/open/will-glow-the-wisp-itchio",
+        ai_summary=None,
+    )
+    wot_redundant = _make_game(
+        id=4,
+        title="World of Tanks Holiday Ops Bonus Code Giveaway",
+        normalized_title="world of tanks holiday ops bonus code",
+        store="pc",
+        platforms=["PC"],
+        worth=None,
+        end_date=None,
+        claim_url="https://www.gamerpower.com/world-of-tanks-holiday-ops-bonus-code-giveaway",
+        ai_summary=None,
+    )
+
+    # Display derivation applies across alerts & lists without changing stored DB store fields.
+    assert format_discord_embed(indiegala).fields[0].value == "IndieGala"
+    assert format_discord_embed(stove).fields[0].value == "Stove"
+    assert format_discord_embed(itch_generic).fields[0].value == "itch.io"
+    assert "<b>Store:</b> IndieGala" in format_telegram_alert(indiegala).text_html
+    assert "<b>Store:</b> Stove" in format_telegram_alert(stove).text_html
+    assert indiegala.store == "drm-free"
+    assert stove.store == "pc"
+    assert itch_generic.store == "pc"
+
+    # Generic PC + Platform PC (no title store suffix) hides Store in alerts & lists cleanly.
+    dc_wot_alert = format_discord_embed(wot_redundant)
+    assert [f.name for f in dc_wot_alert.fields] == ["Platform", "Ends", "Genres", "Source"]
+    tg_wot_alert = format_telegram_alert(wot_redundant).text_html
+    assert "<b>Store:</b>" not in tg_wot_alert
+    assert "<b>Platform:</b> PC" in tg_wot_alert
+
+    tg_list = format_telegram_latest([stove, wot_redundant])
+    assert "<b>1. TTPK (Stove) Giveaway</b> — Stove ($2.99)" in tg_list
+    assert "<b>2. World of Tanks Holiday Ops Bonus Code Giveaway</b>\n" in tg_list
+    assert "Giveaway</b> — PC" not in tg_list
+
+    dc_list = format_discord_latest([stove, wot_redundant])
+    assert dc_list.fields[0].value.splitlines()[0] == "**Stove** · $2.99"
+    wot_lines = dc_list.fields[1].value.splitlines()
+    assert len(wot_lines) == 2
+    assert "**PC**" not in dc_list.fields[1].value
+    assert (
+        wot_lines[-1]
+        == "[Claim Now](https://www.gamerpower.com/world-of-tanks-holiday-ops-bonus-code-giveaway) "
+        "· Source: [GamerPower](https://www.gamerpower.com)"
+    )
+    assert "· ·" not in (dc_list.fields[1].value or "")
+
+
 def test_qa_reply_formatting_filters_urls_escapes_mentions_and_keeps_disclaimer() -> None:
     """Q&A formatters allow only stored claim_url, cap lengths, and keep exact disclaimer."""
     allowed = "https://store.epicgames.com/en-US/p/starfall"

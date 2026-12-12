@@ -991,3 +991,65 @@ async def test_telegram_lists_include_config_channel_footer_and_fallback(
     gog_text = up_gog.effective_message.replies[0]["text"]
     assert "For more details, please check the 'FreePlay Alerts' channel." in gog_text
     assert "<a " not in gog_text
+
+
+async def test_telegram_store_filters_match_old_generic_and_new_direct_rows(
+    ai_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """Telegram /latest <store> and DM store queries match both old generic and new store rows."""
+    factory = create_session_factory(db_engine)
+    now = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
+    with factory() as session:
+        make_game(
+            session,
+            source_id="tg-old-ig",
+            title="Die Young (IndieGala) Giveaway",
+            normalized_title="die young",
+            store="drm-free",
+            claim_url="https://www.gamerpower.com/open/die-young",
+            first_seen=now - timedelta(hours=2),
+        )
+        make_game(
+            session,
+            source_id="tg-new-ig",
+            title="Fresh IndieGala Pick",
+            normalized_title="fresh indiegala pick",
+            store="indiegala",
+            claim_url="https://www.gamerpower.com/open/fresh-ig",
+            first_seen=now,
+        )
+        make_game(
+            session,
+            source_id="tg-old-stove",
+            title="GigaBash (Stove) Giveaway",
+            normalized_title="gigabash",
+            store="pc",
+            platforms=["PC"],
+            claim_url="https://www.gamerpower.com/open/gigabash",
+            first_seen=now,
+        )
+
+    sdk = FakeSDK(respond('{"status":"answered","answer":"unused","cited_fields":["title"]}'))
+    channel = TelegramChannel(
+        _tg_settings(ai_settings),
+        session_factory=factory,
+        gemini_client=GeminiClient(ai_settings, sdk_client=sdk),
+        rate_limiter=SlidingWindowRateLimiter(max_requests=50, window_seconds=60.0),
+    )
+
+    up_lat = _make_update(chat_id=777050)
+    up_dm_ig = _make_update(chat_id=777050, text="indiegala games")
+    await channel.handle_latest(up_lat, SimpleNamespace(args=["indiegala"]))
+    await channel.handle_dm_question(up_dm_ig, SimpleNamespace(args=[]))
+    assert up_lat.effective_message.replies[0]["text"] == up_dm_ig.effective_message.replies[0]["text"]
+    assert "2 active IndieGala giveaways" in up_lat.effective_message.replies[0]["text"]
+    assert "Die Young" in up_lat.effective_message.replies[0]["text"]
+    assert "Fresh IndieGala Pick" in up_lat.effective_message.replies[0]["text"]
+
+    up_dm_stove = _make_update(chat_id=777050, text="stove games")
+    await channel.handle_dm_question(up_dm_stove, SimpleNamespace(args=[]))
+    stove_text = up_dm_stove.effective_message.replies[0]["text"]
+    assert "1 active Stove giveaway" in stove_text
+    assert "GigaBash (Stove) Giveaway</b> — Stove" in stove_text
+    assert sdk.calls == []

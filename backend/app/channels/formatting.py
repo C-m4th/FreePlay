@@ -37,7 +37,12 @@ from app.ai.disclaimer import (
     TEMPLATE_DISCLAIMER,
     disclaimer_for,
 )
-from app.ai.fallback import build_fallback_summary, format_end_date, store_display_name
+from app.ai.fallback import (
+    build_fallback_summary,
+    format_end_date,
+    resolve_display_store_name,
+    store_display_name,
+)
 from app.ai.guardrails import filter_urls, match_feedback_phrase, normalize_text
 from app.models.game import Game
 
@@ -223,9 +228,14 @@ def _resolve_card_fields(
         else "Limited time (check store page)"
     )
     worth = sanitize_untrusted_field(game.worth, max_chars=40) if game.worth else None
-    store_name = store_display_name(game.store)
+    store_name = resolve_display_store_name(game.store, game.title)
     disclaimer = disclaimer_for(is_fallback)
     return title, summary, tags, platform, expiry, worth, store_name, is_fallback, disclaimer
+
+
+def _store_equals_platform(store_name: str, platform: str) -> bool:
+    """Return True when display Store text duplicates the Platform text case-insensitively."""
+    return store_name.strip().lower() == platform.strip().lower()
 
 
 def _is_gamerpower_hostname(host: str | None) -> bool:
@@ -310,7 +320,9 @@ def format_telegram_alert(game: Game) -> TelegramAlertPayload:
         _resolve_card_fields(game)
     )
     safe_title = escape_telegram_html(_truncate_plain(title, 140))
-    meta_parts = [f"<b>Store:</b> {escape_telegram_html(store_name)}"]
+    meta_parts: list[str] = []
+    if not _store_equals_platform(store_name, platform):
+        meta_parts.append(f"<b>Store:</b> {escape_telegram_html(store_name)}")
     if worth:
         meta_parts.append(f"<b>Worth:</b> {escape_telegram_html(worth)}")
     meta_parts.append(f"<b>Platform:</b> {escape_telegram_html(_truncate_plain(platform, 60))}")
@@ -465,15 +477,20 @@ def _build_telegram_item_blocks(
     blocks: list[str] = []
     has_ai_summary = False
     for idx, game in enumerate(selected, start=1):
-        title, summary, _tags, _platform, expiry, worth, store_name, is_fb, _disc = (
+        title, summary, _tags, platform, expiry, worth, store_name, is_fb, _disc = (
             _resolve_card_fields(game)
         )
         if snippet_cap > 0 and summary and not is_fb:
             has_ai_summary = True
         short_title = escape_telegram_html(_truncate_plain(title, title_cap))
         worth_note = f" ({escape_telegram_html(worth)})" if worth else ""
+        store_segment = (
+            f" — {escape_telegram_html(store_name)}"
+            if not _store_equals_platform(store_name, platform)
+            else ""
+        )
         lines = [
-            f"<b>{idx}. {short_title}</b> — {escape_telegram_html(store_name)}{worth_note}",
+            f"<b>{idx}. {short_title}</b>{store_segment}{worth_note}",
             f"Ends: {escape_telegram_html(_truncate_plain(expiry, 50))}",
         ]
         if snippet_cap > 0 and summary:
@@ -623,11 +640,12 @@ def format_discord_embed(
         color=discord.Color.from_rgb(34, 197, 94),
     )
 
-    embed.add_field(
-        name="Store",
-        value=_truncate_plain(escape_discord_text(store_name), DISCORD_FIELD_VALUE_LIMIT),
-        inline=True,
-    )
+    if not _store_equals_platform(store_name, platform):
+        embed.add_field(
+            name="Store",
+            value=_truncate_plain(escape_discord_text(store_name), DISCORD_FIELD_VALUE_LIMIT),
+            inline=True,
+        )
     if worth:
         embed.add_field(
             name="Worth",
@@ -743,11 +761,13 @@ def _format_discord_list_item_value(
     snippet_cap: int,
 ) -> tuple[str, bool]:
     """Build a compact Discord list item body with ' · ' separators and zero dangling delimiters."""
-    _title, summary, _tags, _platform, _expiry, worth, store_name, is_fb, _disc = (
+    _title, summary, _tags, platform, _expiry, worth, store_name, is_fb, _disc = (
         _resolve_card_fields(game)
     )
     used_ai_summary = bool(snippet_cap > 0 and summary and not is_fb)
-    meta_parts: list[str] = [f"**{escape_discord_text(store_name)}**"]
+    meta_parts: list[str] = []
+    if not _store_equals_platform(store_name, platform):
+        meta_parts.append(f"**{escape_discord_text(store_name)}**")
     if worth:
         meta_parts.append(escape_discord_text(worth))
     if game.end_date is not None:

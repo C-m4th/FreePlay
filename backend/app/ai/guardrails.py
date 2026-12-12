@@ -208,7 +208,7 @@ def sanitize_untrusted_text(text: str, max_chars: int) -> tuple[str, bool]:
 
 # --------------------------------------------------------------------------- off topic
 _GAMING_TERMS = re.compile(
-    r"\b(?:games?|gaming|giveaways?|free|claim\w*|store|steam|epic|gog|itch|humble|ubisoft|"
+    r"\b(?:games?|gaming|giveaways?|free|claim\w*|store|steam|epic|gog|itch|itchio|stove|humble|ubisoft|"
     r"origin|prime gaming|indiegala|fanatical|launcher|pc|windows|platforms?|genres?|dlc|"
     r"expansion|worth|price|cost|value|deals?|ends?|ending|expire\w*|deadline|until|specs?|"
     r"requirements?|ram|gpu|cpu|graphics|multiplayer|single-?player|co-?op|online|offline|"
@@ -242,7 +242,7 @@ def _title_match(question_lower: str, context_titles: list[str]) -> bool:
 
 _STORE_AND_PLATFORM_TERMS = re.compile(
     r"\b(?:steam(?:\s+deck)?|epic(?:\s+games?(?:\s+store)?)?|egs|gog(?:\.com)?|"
-    r"itch(?:\.io)?|indie\s*gala|ubisoft(?:\s+connect)?|uplay|drm[-\s]?free|"
+    r"itch(?:\.?io)?|indie\s*gala|ubisoft(?:\s+connect)?|uplay|drm[-\s]?free|"
     r"humble(?:\s+(?:bundle|store))?|ea\s+app|origin|fanatical|"
     r"green\s*man\s*gaming|gmg|battle\.?net|blizzard|prime\s+gaming|"
     r"amazon\s+games?|microsoft\s+store|xbox|stove|pc|windows|linux|macos|mac)\b",

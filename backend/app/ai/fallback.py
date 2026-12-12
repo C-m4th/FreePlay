@@ -30,6 +30,7 @@ STORE_DISPLAY_NAMES: dict[str, str] = {
     "ubisoft": "Ubisoft Connect",
     "ea": "EA app",
     "indiegala": "IndieGala",
+    "stove": "Stove",
     "fanatical": "Fanatical",
     "greenmangaming": "Green Man Gaming",
     "battlenet": "Battle.net",
@@ -43,10 +44,11 @@ _STORE_KEYWORDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("epic", re.compile(r"\b(epic|egs)\b", re.IGNORECASE)),
     ("steam", re.compile(r"\bsteam\b", re.IGNORECASE)),
     ("gog", re.compile(r"\bgog\b", re.IGNORECASE)),
-    ("itch", re.compile(r"\bitch(\.io)?\b", re.IGNORECASE)),
+    ("itch", re.compile(r"\bitch(?:\.?io)?\b", re.IGNORECASE)),
     ("humble", re.compile(r"\bhumble\b", re.IGNORECASE)),
     ("ubisoft", re.compile(r"\b(ubisoft|uplay)\b", re.IGNORECASE)),
     ("indiegala", re.compile(r"\bindie\s*gala\b", re.IGNORECASE)),
+    ("stove", re.compile(r"\bstove\b", re.IGNORECASE)),
     ("fanatical", re.compile(r"\bfanatical\b", re.IGNORECASE)),
     ("greenmangaming", re.compile(r"\bgreen\s*man\s*gaming\b", re.IGNORECASE)),
     ("battlenet", re.compile(r"\bbattle\.?net\b", re.IGNORECASE)),
@@ -54,22 +56,71 @@ _STORE_KEYWORDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("microsoft", re.compile(r"\b(microsoft store|xbox)\b", re.IGNORECASE)),
 )
 
-_INTENT_SPECS = re.compile(r"\b(specs?|requirements?|ram|gpu|cpu|graphics card|run on)\b", re.I)
+_INTENT_SPECS = re.compile(r"\b(specs?|requirements?|ram|gpu|cpu|graphics card|run on)\b", re.IGNORECASE)
 _INTENT_END = re.compile(
-    r"\b(when|ends?|ending|expire\w*|until|deadline|how long|last)\b", re.I
+    r"\b(when|ends?|ending|expire\w*|until|deadline|how long|last)\b", re.IGNORECASE
 )
-_INTENT_WORTH = re.compile(r"\b(worth|price|cost|value|how much)\b", re.I)
-_INTENT_STORE = re.compile(r"\b(where|store|claim\w*|get it|link|redeem)\b", re.I)
-_INTENT_GENRE = re.compile(r"\b(genres?|what kind|type of game)\b", re.I)
-_INTENT_PLATFORM = re.compile(r"\b(platforms?|windows|linux|mac)\b", re.I)
+_INTENT_WORTH = re.compile(r"\b(worth|price|cost|value|how much)\b", re.IGNORECASE)
+_INTENT_STORE = re.compile(r"\b(where|store|claim\w*|get it|link|redeem)\b", re.IGNORECASE)
+_INTENT_GENRE = re.compile(r"\b(genres?|what kind|type of game)\b", re.IGNORECASE)
+_INTENT_PLATFORM = re.compile(r"\b(platforms?|windows|linux|mac)\b", re.IGNORECASE)
 _INTENT_DESCRIPTION = re.compile(
     r"\b(what is (this|it|that|the game)|what's (this|it)|about|describe|tell me about|"
     r"summary|overview)\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 _MAX_ANSWER_CHARS = 800
 _ALNUM_RE = re.compile(r"[a-z0-9]+")
+
+
+GENERIC_DISPLAY_STORES: frozenset[str] = frozenset({"pc", "drm-free"})
+TITLE_DERIVABLE_STORES: frozenset[str] = frozenset(
+    {"indiegala", "stove", "itch", "steam", "epic", "gog", "ubisoft"}
+)
+_TITLE_STORE_SUFFIX_RE = re.compile(
+    r"[\(\[]\s*"
+    r"(indie\s*gala|indiegala|stove|itch(?:\.?io)?|steam|"
+    r"epic\s*games(?:\s*store)?|gog(?:\.com)?|ubisoft(?:\s*connect)?)"
+    r"\s*[\)\]]",
+    re.IGNORECASE,
+)
+
+
+def _suffix_token_to_slug(token: str) -> str | None:
+    cleaned = re.sub(r"\s+", " ", (token or "").strip().lower())
+    if cleaned in {"indiegala", "indie gala"}:
+        return "indiegala"
+    if cleaned == "stove":
+        return "stove"
+    if cleaned in {"itch", "itch.io", "itchio"}:
+        return "itch"
+    if cleaned == "steam":
+        return "steam"
+    if cleaned.startswith("epic"):
+        return "epic"
+    if cleaned.startswith("gog"):
+        return "gog"
+    if cleaned.startswith("ubisoft"):
+        return "ubisoft"
+    return None
+
+
+def resolve_display_store_slug(store: str | None, title: str | None = None) -> str:
+    """Derive a display-only store slug from known title suffixes when stored store is generic."""
+    slug = (store or "pc").strip().lower() or "pc"
+    if slug in GENERIC_DISPLAY_STORES and title:
+        matches = _TITLE_STORE_SUFFIX_RE.findall(title)
+        for token in reversed(matches):
+            derived = _suffix_token_to_slug(token)
+            if derived:
+                return derived
+    return slug
+
+
+def resolve_display_store_name(store: str | None, title: str | None = None) -> str:
+    """Return human-readable store label for alerts/lists without mutating stored Game.store."""
+    return store_display_name(resolve_display_store_slug(store, title))
 
 
 def store_display_name(slug: str) -> str:
@@ -94,7 +145,8 @@ def _safe_title(game: Game) -> str:
 def build_fallback_summary(game: Game) -> GameSummaryOutput:
     """Deterministic one-sentence summary from structured metadata only."""
     title = _safe_title(game)
-    text = f"{title} is free to claim on {store_display_name(game.store)} for a limited time"
+    store_name = resolve_display_store_name(game.store, game.title)
+    text = f"{title} is free to claim on {store_name} for a limited time"
     end = format_end_date(game.end_date)
     if end:
         text += f" until {end}"
@@ -175,7 +227,7 @@ def _answer_single_game(question: str, game: Game) -> QAAnswerOutput:
 
     if _INTENT_STORE.search(question):
         return _answered(
-            f"{title} is free on {store_display_name(game.store)}. "
+            f"{title} is free on {resolve_display_store_name(game.store, game.title)}. "
             f"Claim it from the official listing: {game.claim_url}",
             ["store", "claim_url"],
         )
@@ -213,7 +265,11 @@ def _answer_catalog(question: str, games: list[Game]) -> QAAnswerOutput:
     selected = games
     for slug, pattern in _STORE_KEYWORDS:
         if pattern.search(question):
-            selected = [g for g in games if g.store == slug]
+            selected = [
+                g
+                for g in games
+                if g.store == slug or resolve_display_store_slug(g.store, g.title) == slug
+            ]
             if not selected:
                 return QAAnswerOutput(
                     status="not_in_metadata",
@@ -226,7 +282,9 @@ def _answer_catalog(question: str, games: list[Game]) -> QAAnswerOutput:
     for game in selected[:5]:
         end = format_end_date(game.end_date)
         suffix = f"ends {end}" if end else "no end date listed"
-        entries.append(f"{_safe_title(game)} on {store_display_name(game.store)} ({suffix})")
+        entries.append(
+            f"{_safe_title(game)} on {resolve_display_store_name(game.store, game.title)} ({suffix})"
+        )
     return _answered(
         "Active free giveaways: " + "; ".join(entries) + ".",
         ["title", "store", "end_date"],

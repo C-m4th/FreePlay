@@ -840,3 +840,105 @@ async def test_discord_disclaimer_parity_across_ai_mixed_fallback_and_refusal(
     ix_fb = _FakeInteraction(user_id=999041)
     await ch_fallback.handle_ask(ix_fb, "When does AI Powered Deal end?")
     assert TEMPLATE_DISCLAIMER in ix_fb.followup_messages[0]["content"]
+
+
+async def test_discord_store_filters_match_old_generic_and_new_direct_rows(
+    ai_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """Discord /latest <store> and /ask store queries match BOTH legacy generic rows and new rows."""
+    factory = create_session_factory(db_engine)
+    now = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
+    with factory() as session:
+        # Old rows with generic store ("drm-free" / "pc") + title suffix
+        make_game(
+            session,
+            source_id="old-ig",
+            title="Die Young (IndieGala) Giveaway",
+            normalized_title="die young",
+            store="drm-free",
+            platforms=["PC", "DRM-Free"],
+            claim_url="https://www.gamerpower.com/open/die-young",
+            first_seen=now - timedelta(hours=3),
+        )
+        make_game(
+            session,
+            source_id="old-stove",
+            title="TTPK (Stove) Giveaway",
+            normalized_title="ttpk",
+            store="pc",
+            platforms=["PC"],
+            claim_url="https://www.gamerpower.com/open/ttpk",
+            first_seen=now - timedelta(hours=2),
+        )
+        make_game(
+            session,
+            source_id="old-itch",
+            title="Will Glow the Wisp (itchio) Giveaway",
+            normalized_title="will glow the wisp",
+            store="pc",
+            platforms=["PC"],
+            claim_url="https://www.gamerpower.com/open/will-glow",
+            first_seen=now - timedelta(hours=1),
+        )
+        # New normalized rows with direct store slug
+        make_game(
+            session,
+            source_id="new-ig",
+            title="New IndieGala Pick",
+            normalized_title="new indiegala pick",
+            store="indiegala",
+            platforms=["PC", "IndieGala"],
+            claim_url="https://www.gamerpower.com/open/new-ig",
+            first_seen=now,
+        )
+        make_game(
+            session,
+            source_id="new-itch",
+            title="New Itch Pick (itch.io)",
+            normalized_title="new itch pick",
+            store="itch",
+            platforms=["PC", "Itch.io"],
+            claim_url="https://www.gamerpower.com/open/new-itch",
+            first_seen=now,
+        )
+        make_game(
+            session,
+            source_id="new-stove",
+            title="New Stove Pick (Stove)",
+            normalized_title="new stove pick",
+            store="stove",
+            platforms=["PC", "Stove"],
+            claim_url="https://www.gamerpower.com/open/new-stove",
+            first_seen=now,
+        )
+
+    sdk = FakeSDK(respond('{"status":"answered","answer":"unused","cited_fields":["title"]}'))
+    channel = DiscordChannel(
+        _dc_settings(ai_settings),
+        session_factory=factory,
+        gemini_client=GeminiClient(ai_settings, sdk_client=sdk),
+        rate_limiter=SlidingWindowRateLimiter(max_requests=50, window_seconds=60.0),
+    )
+
+    ix_lat_ig, ix_ask_ig = _FakeInteraction(user_id=999050), _FakeInteraction(user_id=999050)
+    await channel.handle_latest(ix_lat_ig, store="indiegala")
+    await channel.handle_ask(ix_ask_ig, "indiegala games")
+    ig_embed = ix_lat_ig.followup_messages[0]["embed"]
+    assert ig_embed.to_dict() == ix_ask_ig.followup_messages[0]["embed"].to_dict()
+    assert "2 active IndieGala giveaways" in (ig_embed.title or "")
+    assert "Die Young" in str(ig_embed.to_dict()) and "New IndieGala Pick" in str(ig_embed.to_dict())
+
+    ix_ask_itch = _FakeInteraction(user_id=999050)
+    await channel.handle_ask(ix_ask_itch, "itch games")
+    itch_embed = ix_ask_itch.followup_messages[0]["embed"]
+    assert "2 active itch.io giveaways" in (itch_embed.title or "")
+    assert "Will Glow the Wisp" in str(itch_embed.to_dict())
+    assert "New Itch Pick" in str(itch_embed.to_dict())
+
+    ix_ask_stove = _FakeInteraction(user_id=999050)
+    await channel.handle_ask(ix_ask_stove, "stove games")
+    stove_embed = ix_ask_stove.followup_messages[0]["embed"]
+    assert "2 active Stove giveaways" in (stove_embed.title or "")
+    assert "TTPK" in str(stove_embed.to_dict()) and "New Stove Pick" in str(stove_embed.to_dict())
+    assert sdk.calls == []

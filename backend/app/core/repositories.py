@@ -9,6 +9,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.ai.fallback import TITLE_DERIVABLE_STORES, resolve_display_store_slug
 from app.ingestion.base import NormalizedGame
 from app.ingestion.dedup import (
     SOURCE_PRIORITY,
@@ -339,13 +340,40 @@ class GameRepository:
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[Game], int]:
-        """List games filtered by store and active status with deterministic total count."""
+        """List games filtered by store (matching both direct and generic title-tagged rows)."""
         conditions = []
         if active_only:
             conditions.append(Game.status == "active")
 
+        canonical_store: str | None = None
         if store is not None and store.strip():
             canonical_store = canonicalize_store_filter(store)
+
+        if canonical_store and canonical_store in TITLE_DERIVABLE_STORES:
+            # Match both new normalized rows (store == slug) and older generic rows (pc/drm-free + suffix).
+            conditions.append(
+                or_(
+                    Game.store == canonical_store,
+                    Game.store.in_(tuple(GENERIC_STORES)),
+                )
+            )
+            candidates = list(
+                session.scalars(
+                    select(Game)
+                    .where(*conditions)
+                    .order_by(Game.first_seen.desc(), Game.id.desc())
+                ).all()
+            )
+            matched = [
+                row
+                for row in candidates
+                if row.store == canonical_store
+                or resolve_display_store_slug(row.store, row.title) == canonical_store
+            ]
+            total = len(matched)
+            return matched[offset : offset + limit], total
+
+        if canonical_store:
             conditions.append(Game.store == canonical_store)
 
         count_stmt = select(func.count()).select_from(Game)

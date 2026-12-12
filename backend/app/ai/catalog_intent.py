@@ -6,7 +6,11 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from app.ai.fallback import format_end_date, store_display_name
+from app.ai.fallback import (
+    format_end_date,
+    resolve_display_store_name,
+    store_display_name,
+)
 from app.ai.guardrails import (
     MAX_QUESTION_CHARS,
     detect_prompt_injection,
@@ -20,8 +24,9 @@ _STORE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("epic", re.compile(r"\b(?:epic(?:\s*games?(?:\s+store)?)?|egs)\b", re.IGNORECASE)),
     ("steam", re.compile(r"\bsteam(?!\s+deck\b)\b", re.IGNORECASE)),
     ("gog", re.compile(r"\bgog(?:\.com)?\b", re.IGNORECASE)),
-    ("itch", re.compile(r"\bitch(?:\.io)?\b", re.IGNORECASE)),
+    ("itch", re.compile(r"\bitch(?:\.?io)?\b", re.IGNORECASE)),
     ("indiegala", re.compile(r"\bindie\s*gala\b", re.IGNORECASE)),
+    ("stove", re.compile(r"\bstove\b", re.IGNORECASE)),
     ("ubisoft", re.compile(r"\b(?:ubisoft(?:\s+connect)?|uplay)\b", re.IGNORECASE)),
     ("drm-free", re.compile(r"\bdrm[-\s]?free\b", re.IGNORECASE)),
     ("humble", re.compile(r"\bhumble(?:\s+(?:bundle|store|games?))?\b", re.IGNORECASE)),
@@ -223,7 +228,7 @@ def build_plain_catalog_reply(
     selected = list(games)[:CATALOG_LIST_LIMIT]
     lines = [catalog_header(total, store_slug), ""]
     for idx, game in enumerate(selected, start=1):
-        store_name = store_display_name(game.store)
+        store_name = resolve_display_store_name(game.store, game.title)
         worth = f" | Worth: {game.worth}" if game.worth else ""
         expiry = format_end_date(game.end_date)
         claim = (game.claim_url or "").strip() or "Check official store page"
