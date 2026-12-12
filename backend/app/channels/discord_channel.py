@@ -128,6 +128,13 @@ class _FreePlayDiscordClient(discord.Client):
         async def unsubscribe_cmd(interaction: discord.Interaction) -> None:
             await self._adapter.handle_unsubscribe(interaction)
 
+        @self.tree.command(
+            name="help",
+            description="Show FreePlay Discord commands, privacy info, and AI notice",
+        )
+        async def help_cmd(interaction: discord.Interaction) -> None:
+            await self._adapter.handle_help(interaction)
+
     async def setup_hook(self) -> None:
         """Sync slash commands to DISCORD_GUILD_ID (instant) or globally."""
         guild_id = self._settings.discord_guild_id_int
@@ -503,6 +510,31 @@ class DiscordChannel(Channel):
         """Return active GOG giveaways directly from DB (0 Gemini calls)."""
         await interaction.response.defer(thinking=True)
         await self._reply_game_list(interaction, store_slug="gog")
+
+    async def handle_help(self, interaction: discord.Interaction) -> None:
+        """Respond ephemerally with all Discord slash commands, privacy note, and AI notice."""
+        list_cap = self._settings.discord_list_max_items
+        reply = (
+            "**FreePlay Discord Bot Help**\n\n"
+            f"• `/latest [store]` — List up to {list_cap} active free PC game giveaways\n"
+            "• `/steam` — List active Steam free giveaways\n"
+            "• `/epicgames` — List active Epic Games Store giveaways\n"
+            "• `/gog` — List active GOG free giveaways\n"
+            "• `/ask <question>` — Ask a grounded question about active giveaways\n"
+            "• `/subscribe [store]` — Save store preferences (IDs only, no personal data)\n"
+            "• `/unsubscribe` — Delete your saved Discord ID and preferences immediately\n"
+            "• `/help` — Show this command list and privacy notice\n\n"
+            "**Privacy:** Only your Discord user ID, optional server/channel IDs, and store "
+            "preferences are stored (no names, emails, or phone numbers). `/unsubscribe` deletes "
+            "your record immediately.\n"
+            "**AI Verification Notice:** `/ask` answers are generated from stored store data or "
+            "grounded AI — always verify final specs and expiry on the official store page."
+        )
+        await interaction.response.send_message(
+            reply,
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
     async def handle_subscribe(
         self,

@@ -603,7 +603,16 @@ async def test_discord_store_commands_and_configurable_list_cap(
 
     client = _FreePlayDiscordClient(channel, channel._settings)
     tree_cmds = {cmd.name for cmd in client.tree.get_commands()}
-    assert {"ask", "latest", "steam", "epicgames", "gog", "subscribe", "unsubscribe"} <= tree_cmds
+    assert {
+        "ask",
+        "latest",
+        "steam",
+        "epicgames",
+        "gog",
+        "help",
+        "subscribe",
+        "unsubscribe",
+    } <= tree_cmds
     guild_obj = discord.Object(id=123456789012345678)
     copied_cmds: list[str] = []
     orig_copy = client.tree.copy_global_to
@@ -662,3 +671,35 @@ async def test_discord_store_commands_and_configurable_list_cap(
     assert len([f for f in custom_embed.fields if f.name != "\u200b"]) == 2
     assert custom_embed.fields[-1].value == "Showing 2 of 7 active Steam giveaways."
     assert fake_sdk.calls == []
+
+
+async def test_discord_help_command_is_ephemeral_and_lists_all_commands(
+    ai_settings: Settings,
+) -> None:
+    """Discord /help replies ephemerally with all 8 commands, privacy guarantee, and AI notice."""
+    channel = DiscordChannel(_dc_settings(ai_settings))
+    ix = _FakeInteraction(user_id=999020)
+    await channel.handle_help(ix)
+
+    assert ix.events == ["response.send_message"]
+    msg = ix.direct_messages[0]
+    assert msg["ephemeral"] is True
+    assert (
+        msg["allowed_mentions"].to_dict()
+        == discord.AllowedMentions.none().to_dict()
+    )
+    content = msg["content"]
+    for cmd_name in (
+        "/latest",
+        "/steam",
+        "/epicgames",
+        "/gog",
+        "/ask",
+        "/subscribe",
+        "/unsubscribe",
+        "/help",
+    ):
+        assert cmd_name in content
+    assert "only your discord user id" in content.lower()
+    assert "deletes your record immediately" in content.lower()
+    assert "verify final specs and expiry on the official store page" in content.lower()
