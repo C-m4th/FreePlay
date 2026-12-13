@@ -13,7 +13,7 @@ flowchart TD
     LogSourceErr --> CollectAll["Aggregate valid NormalizedGame items\n(other sources remain isolated)"]
     Normalize --> CollectAll
 
-    CollectAll --> DedupBatch["Run deduplicate_batch()\nPriority: gamerpower > cheapshark > rss\nKeys: claim_url_hash + (store, normalized_title)"]
+    CollectAll --> DedupBatch["Run deduplicate_batch()\nPriority: gamerpower > cheapshark > rss\nKeys: claim_url_hash, GP slug, (store, normalized_title), generic-store bridge"]
     DedupBatch --> UpsertLoop["GameRepository.upsert_game()\nInsert new games or merge metadata idempotently"]
     UpsertLoop --> CommitPoll["Record AuditLog (ingestion.poll) and commit\nReset AdminAlertService.record_success() for healthy sources"]
 
@@ -35,7 +35,7 @@ flowchart TD
     SaveFallback --> DeliverLoop
 
     DeliverLoop --> ChannelLoop["For each enabled Channel\nin ChannelManager (try/except isolated)"]
-    ChannelLoop --> SendAlert["Check active/unexpired & BroadcastLog != sent/abandoned\nFormat HTML/Embed (claim_url + static attribution)\nSend via channel.send_alert() with bounded retry"]
+    ChannelLoop --> SendAlert["Check active/unexpired & BroadcastLog != sent/abandoned\nFormat HTML/Embed (claim_url + static GamerPower/channel links)\nSend via channel.send_alert() with bounded retry"]
     SendAlert --> PersistOutcome["Commit BroadcastLog (sent / failed / abandoned)\nRecord AuditLog + update AdminAlertService"]
     PersistOutcome --> MoreGames{"More pending\ngames in sweep?"}
     MoreGames -- "Yes" --> DeliverLoop

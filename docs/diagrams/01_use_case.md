@@ -14,8 +14,8 @@ flowchart LR
 
         subgraph CorePublic["Implemented — Public Discovery & Q&A"]
             UC_BrowseAPI(["Query Active Giveaways via REST API"])
-            UC_TgCmd(["Browse Store Lists via Telegram Commands"])
-            UC_DiscordCmd(["Browse Store Lists via Discord Commands"])
+            UC_TgCmd(["Telegram Bot (/start, /help, /latest, /steam, /epicgames, /gog)"])
+            UC_DiscordCmd(["Discord Bot (/ask, /latest, /steam, /epicgames, /gog, /help)"])
             UC_QA(["Ask Grounded Giveaway Question"])
             UC_Guard(["Validate Input, Guardrails & Grounding"])
             UC_Fallback(["Serve Deterministic Template Fallback"])

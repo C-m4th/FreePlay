@@ -30,18 +30,20 @@ Free Play/
 │   │   ├── schemas/            # Pydantic v2 schemas
 │   │   ├── ingestion/          # Official source adapters, normalizer, dedup (Phase 1)
 │   │   ├── ai/                 # Gemini client, summarizer, grounded Q&A, guardrails, fallback (Phase 2)
-│   │   ├── channels/           # Channel interface + Telegram & Discord plugins (Phase 4)
-│   │   ├── broadcast/          # Isolated multi-channel fan-out dispatcher (Phase 3)
-│   │   ├── api/                # REST routers (health.py in Phase 0; games/chat/admin in Phase 3)
-│   │   └── scheduler/          # APScheduler 3.x poll/expire/broadcast jobs (Phase 3)
-│   ├── tests/                  # Automated pytest suite
-│   ├── .env.example            # Environment configuration template
+│   │   ├── channels/           # Channel interface + Telegram & Discord plugins (Phase 3)
+│   │   ├── broadcast/          # Isolated multi-channel fan-out dispatcher + admin alerts (Phase 3)
+│   │   ├── api/                # REST routers (health, games, chat, admin/channels/health)
+│   │   └── scheduler/          # APScheduler 3.x poll/expire/broadcast jobs (Phases 1 & 3)
+│   ├── tests/                  # Automated pytest suite (352 offline tests across 29 files)
+│   ├── .env.example            # Environment configuration template (54 settings)
 │   ├── pytest.ini
+│   ├── requirements-dev.txt    # Dev-only tools (ruff, pytest-cov, freezegun)
+│   ├── requirements.lock       # Locked clean-machine transitive versions
 │   └── requirements.txt        # Exact Python 3.13-compatible package pins
-├── frontend/                   # React + Vite + Tailwind portal (Phase 5)
-├── docs/                       # SRS, Mermaid diagrams, evaluation & usability docs (Phase 6)
+├── frontend/                   # React + Vite + Tailwind portal (Planned, Phase 4)
+├── docs/                       # SRS, Mermaid diagrams, PHASE2/PHASE3 test reports, PROCESS_MODEL
 │   └── diagrams/
-├── scripts/                    # eval_ai.py & seed_demo.py (Phase 6)
+├── scripts/                    # eval_ai.py, dedup_existing.py, resummarize.py, db_inspect.py, live_*_once.py
 ├── .gitignore
 └── README.md
 ```
@@ -67,8 +69,10 @@ Free Play/
 | `google-genai` | `3.7.0` | Official Google Gemini SDK (`from google import genai`) supporting Pydantic structured outputs. |
 | `python-telegram-bot` | `22.8` | Official async Telegram Bot API (`v21+`) for channel alerts, inline buttons, and DM Q&A. |
 | `discord.py` | `2.7.1` | Official Discord API library for rich channel embeds and slash commands. |
+| `aiohttp` | `3.14.5` | Direct async HTTP dependency required by `discord.py` (`Webhook.from_url`). |
 | `audioop-lts` | `0.2.2` | Python 3.13 compatibility shim required by `discord.py` (stdlib `audioop` removed in PEP 594). |
 | `pytest` / `pytest-asyncio` / `respx` | `9.2.0` / `1.5.0` / `0.23.1` | Unit, integration, async, and mocked-HTTP (`respx`) test suite. |
+| *(Dev-only)* `ruff` / `pytest-cov` / `freezegun` | `0.17.6` / `7.1.0` / `1.5.5` | Optional dev tools in `backend/requirements-dev.txt` for linting, coverage, and future-date clock verification (`FREEPLAY_FREEZE_UTC`). |
 
 ---
 
@@ -155,6 +159,59 @@ Run all commands from `backend\` using a **single Uvicorn worker** (never `--wor
 
 > **Tip (`BROADCAST_MAX_AGE_HOURS`):** Scheduled/one-shot broadcasts enforce the flood guard (`BROADCAST_MAX_AGE_HOURS=48`, `BROADCAST_MAX_PER_SWEEP=5`, oldest-first, `3s` pacing). If existing games in `freeplay.db` are older than 48 hours during manual testing, either ingest fresh giveaways with `live_ingest_once.py` or temporarily raise `BROADCAST_MAX_AGE_HOURS` (and optionally set `BROADCAST_MAX_PER_SWEEP=2` for a small smoke test) in `backend/.env`, then restore `48` / `5` afterward.
 
+### Bot Setup (Telegram & Discord)
+
+- **Telegram:**
+  1. Create a bot via `@BotFather` (`/newbot`) and copy its token into `TELEGRAM_BOT_TOKEN` in `backend/.env`.
+  2. Add the bot as an **Administrator** (with permission to post messages) to your public/private alerts channel, then set `TELEGRAM_CHANNEL_ID` (`@YourChannel` or numeric `-100...` ID; when numeric, optionally set `TELEGRAM_CHANNEL_URL=https://t.me/...` for the clickable `'FreePlay Alerts'` footer).
+  3. Set `TELEGRAM_ADMIN_CHAT_ID` to your numeric Telegram user/admin chat ID (and send `/start` to the bot once so Telegram lets the bot DM you failure alerts).
+  4. On startup, FreePlay registers all `8` lowercase menu commands (`start`, `help`, `latest`, `steam`, `epicgames`, `gog`, `subscribe`, `unsubscribe`) via `setMyCommands`.
+- **Discord:**
+  1. In the Discord Developer Portal, create an Application + Bot and copy the token into `DISCORD_BOT_TOKEN`. Keep **Privileged Gateway Intents disabled** (FreePlay uses non-privileged `discord.Intents.default()` only).
+  2. Under **OAuth2 → URL Generator**, select scopes `bot` + `applications.commands` and permissions `Send Messages`, `Embed Links`, `View Channel`, and `Use External Emojis` (optional), then invite the bot to your test server.
+  3. Set `DISCORD_CHANNEL_ID` (strictly numeric target channel ID — also used for the config-only `<#DISCORD_CHANNEL_ID>` footer pointer), optionally `DISCORD_GUILD_ID` for instant guild slash-command sync (leave blank for global sync), and optionally `DISCORD_WEBHOOK_URL` as an embed-only delivery fallback. If Discord's client caches stale slash commands, press `Ctrl+R`.
+
+### Environment Variables Summary (`backend/.env.example`)
+
+All `54` configuration keys are documented with safe defaults/placeholders in [`backend/.env.example`](backend/.env.example):
+- **App & Security:** `APP_NAME`, `APP_ENV`, `LOG_LEVEL`, `CORS_ORIGINS`, `DATABASE_URL` (SQLite default; MySQL URL commented), `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`, `JWT_SECRET_KEY`, `JWT_EXPIRE_MINUTES`, `CHAT_RATE_LIMIT_PER_MINUTE`.
+- **Gemini AI & Free-Tier Quotas:** `GEMINI_API_KEY`, `GEMINI_MODEL` (`gemini-3.5-flash-lite`), `GEMINI_TIMEOUT_SECONDS` (`8.0`), `GEMINI_MAX_RPM` (`12`), `GEMINI_SUMMARY_RESERVED_RPM` (`3`), `GEMINI_COOLDOWN_SECONDS` (`60`), `GEMINI_DAILY_COOLDOWN_SECONDS` (`600`).
+- **Ingestion & Scheduler:** `ENABLE_SCHEDULER`, `POLL_INTERVAL_MINUTES` (`30`), `EXPIRY_INTERVAL_MINUTES` (`15`), `HTTP_TIMEOUT_SECONDS` (`10.0`), `USER_AGENT`, `GAMERPOWER_BASE_URL`, `CHEAPSHARK_BASE_URL`, `RSS_FEEDS`.
+- **Telegram & Discord:** `ENABLE_TELEGRAM`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHANNEL_ID`, `TELEGRAM_CHANNEL_URL`, `TELEGRAM_ADMIN_CHAT_ID`, `TELEGRAM_CONNECT/READ/WRITE_TIMEOUT_SECONDS` (`15.0`), `TELEGRAM_LIST_MAX_ITEMS` (`6`), `TELEGRAM_SPLIT_PAUSE_SECONDS` (`0.4`); `ENABLE_DISCORD`, `DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`, `DISCORD_WEBHOOK_URL`, `DISCORD_GUILD_ID`, `DISCORD_LIST_MAX_ITEMS` (`5`).
+- **Broadcast & Admin Alerts:** `BROADCAST_INTERVAL_MINUTES` (`5`), `BROADCAST_MAX_AGE_HOURS` (`48`), `BROADCAST_MAX_PER_SWEEP` (`5`), `BROADCAST_SEND_DELAY_SECONDS` (`3.0`), `BROADCAST_ENRICH_TIMEOUT_SECONDS` (`10.0`), `BROADCAST_MAX_RETRIES` (`3`), `BROADCAST_MAX_TOTAL_ATTEMPTS` (`5`), `BROADCAST_RETRY_BASE_SECONDS` (`1.0`), `BROADCAST_RETRY_MAX_SECONDS` (`30.0`), `ADMIN_ALERT_FAILURE_THRESHOLD` (`3`), `ADMIN_ALERT_COOLDOWN_SECONDS` (`900`), plus `ENABLE_META=false` / `ENABLE_WHATSAPP=false` (deferred).
+
+### Operational & Maintenance Scripts (Windows PowerShell)
+
+Run all backend/ops scripts from `backend\` with Uvicorn stopped before running DB repair or live bot commands:
+
+```powershell
+# 1. Inspect SQLite state safely (read-only; never prints secrets)
+.\.venv\Scripts\python.exe ..\scripts\db_inspect.py
+
+# 2. One-shot live ingestion / broadcast / admin alert checks
+.\.venv\Scripts\python.exe ..\scripts\live_ingest_once.py
+.\.venv\Scripts\python.exe ..\scripts\live_broadcast_once.py            # Telegram only (if enabled)
+.\.venv\Scripts\python.exe ..\scripts\live_broadcast_once.py --discord  # Wait for Discord Gateway
+.\.venv\Scripts\python.exe ..\scripts\live_admin_alert_once.py
+
+# 3. Cross-source duplicate repair (dry-run by default; --apply creates backups/freeplay-<UTC>.db first)
+.\.venv\Scripts\python.exe ..\scripts\dedup_existing.py
+.\.venv\Scripts\python.exe ..\scripts\dedup_existing.py --apply
+
+# 4. Refresh specific or date-flagged AI summaries (dry-run by default)
+.\.venv\Scripts\python.exe ..\scripts\resummarize.py --flagged-dates
+.\.venv\Scripts\python.exe ..\scripts\resummarize.py --ids 18 --apply
+.\.venv\Scripts\python.exe ..\scripts\resummarize.py --ids 18 --apply --template-only
+```
+
+### Known Limitations
+
+- **Gemini Free-Tier Quotas & Privacy:** `gemini-3.5-flash-lite` enforces 15 RPM / 500 RPD limits and Google AI Studio free-tier terms allow Google to use prompts for product improvement (FreePlay never sends PII or secrets).
+- **Single Uvicorn Worker Only:** In-process limiters, cooldown state, alert counters, dispatcher locking, scheduler jobs, and Telegram polling require a single worker process without `--reload` when bots are enabled.
+- **Channel-Only Alerts in Phase 3:** `/subscribe` stores privacy-safe `(platform, chat_id)` and store filters cleanly, while individual subscriber DM push alerts remain deferred (disclosed in `/subscribe` replies).
+- **SQLite Tested Only:** Schema/ORM models are MySQL-ready via `DATABASE_URL`, but all automated and live tests ran against SQLite (`PyMySQL` untested).
+- **No Adapter HTTP Retry Loop / Email Alerts:** Source adapters rely on `10.0s` timeouts and 30-min scheduling rather than an internal per-request retry/rate-limit loop (`FR-005` Partial), and admin failure alerts support Telegram only (`FR-041` Email future work).
+
 ---
 
 ## Clean-Machine Setup (Windows PowerShell)
@@ -175,11 +232,13 @@ For fully deterministic transitive dependency versions on any clean machine, you
 pip install -r requirements.txt -c requirements.lock
 ```
 
-For local development, linting, and coverage checks, install the dev-only tools separately (never merged into runtime `requirements.txt` or `requirements.lock`):
+For local development, linting, coverage, and future-date clock checks, install the dev-only tools separately (never merged into runtime `requirements.txt` or `requirements.lock`):
 
 ```powershell
 pip install -r requirements-dev.txt
-.\.venv\Scripts\ruff.exe check app tests
+.\.venv\Scripts\ruff.exe check app tests ..\scripts
+.\.venv\Scripts\pytest.exe -q --cov=app --cov-report=term-missing
+$env:FREEPLAY_FREEZE_UTC='2026-12-23T12:00:00Z'; .\.venv\Scripts\pytest.exe -q; Remove-Item Env:FREEPLAY_FREEZE_UTC
 ```
 
 > If `py -3.13` is not registered with the launcher, replace `py -3.13` with your Python 3.13 executable path (for example, `C:\Users\<USER>\AppData\Local\Python\pythoncore-3.13-64\python.exe -m venv .venv`).
@@ -208,8 +267,11 @@ Generate a secure Argon2id admin password hash and JWT secret, then paste them i
 
 ### 4. Start the Backend Server
 
+Use `--reload` **only** during REST API development with `ENABLE_TELEGRAM=false` and `ENABLE_DISCORD=false`. When live bots are enabled, run a single Uvicorn worker without `--reload`:
+
 ```powershell
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000   # bots disabled only
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000            # live Telegram/Discord enabled
 ```
 
 Verify the liveness endpoint in another PowerShell window:
