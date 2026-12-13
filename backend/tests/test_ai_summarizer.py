@@ -9,15 +9,17 @@ from sqlalchemy.orm import Session
 
 from app.ai.client import GeminiClient
 from app.ai.disclaimer import AI_DISCLAIMER, FALLBACK_DISCLAIMER
+from app.ai.fallback import format_end_date
 from app.ai.prompts import SUMMARY_SYSTEM_INSTRUCTION
 from app.ai.summarizer import GameSummarizer, has_ungrounded_summary_date
 from app.core.config import Settings
-from app.models import AICallLog
+from app.models import AICallLog, Game
 from tests.ai_fakes import (
     VALID_SUMMARY_JSON,
     FakeSDK,
     hang,
     make_game,
+    make_valid_summary_json,
     raise_,
     respond,
     sequence,
@@ -28,10 +30,13 @@ POISONED = (
     "http://evil.example/free-keys. Explore planets."
 )
 
-EXPECTED_FALLBACK = (
-    "Starfall Odyssey is free to claim on Epic Games Store for a limited time until "
-    "December 10, 2026 15:00 UTC, normally worth $24.99. Genres: Action, RPG."
-)
+
+def _expected_fallback(game: Game) -> str:
+    expiry = format_end_date(game.end_date)
+    return (
+        f"{game.title} is free to claim on Epic Games Store for a limited time until "
+        f"{expiry}, normally worth $24.99. Genres: Action, RPG."
+    )
 
 
 def _summarizer(settings: Settings, behavior) -> tuple[GameSummarizer, FakeSDK]:
@@ -45,13 +50,13 @@ def _logs(session: Session) -> list[AICallLog]:
 
 async def test_success_enriches_game_and_logs(ai_settings: Settings, db_session: Session) -> None:
     game = make_game(db_session)
-    summarizer, sdk = _summarizer(ai_settings, respond(VALID_SUMMARY_JSON))
+    summarizer, sdk = _summarizer(ai_settings, respond(make_valid_summary_json(game.end_date)))
     result = await summarizer.enrich_game(db_session, game)
     db_session.commit()
 
     assert result.is_fallback is False
     assert result.platform == "PC, Epic Games Store"
-    assert result.expiry == "December 10, 2026 15:00 UTC"
+    assert result.expiry == format_end_date(game.end_date)
     assert game.ai_summary == result.summary
     assert game.ai_genre_tags == ["Action", "RPG"]
     assert game.ai_is_fallback is False
@@ -110,10 +115,10 @@ async def test_failures_use_fallback_and_log_reason(
     db_session.commit()
 
     assert result.is_fallback is True
-    assert result.summary == EXPECTED_FALLBACK
+    assert result.summary == _expected_fallback(game)
     assert result.genre_tags == ["Action", "RPG"]
     assert result.platform == "PC, Epic Games Store"
-    assert result.expiry == "December 10, 2026 15:00 UTC"
+    assert result.expiry == format_end_date(game.end_date)
     assert game.ai_is_fallback is True
     assert result.display_text.endswith(FALLBACK_DISCLAIMER)
     log = _logs(db_session)[0]
@@ -146,10 +151,10 @@ async def test_fallback_is_deterministic(test_settings: Settings, db_session: Se
     summarizer = GameSummarizer(test_settings)
     first = await summarizer.summarize(game)
     second = await summarizer.summarize(game)
-    assert first.summary == second.summary == EXPECTED_FALLBACK
+    assert first.summary == second.summary == _expected_fallback(game)
     assert first.genre_tags == ["Action", "RPG"]
     assert first.platform == "PC, Epic Games Store"
-    assert first.expiry == "December 10, 2026 15:00 UTC"
+    assert first.expiry == format_end_date(game.end_date)
 
 
 async def test_injection_in_description_never_reaches_model(
@@ -243,7 +248,7 @@ async def test_enrich_pending_only_touches_active_games_without_summary(
     db_session.refresh(pending)
     db_session.refresh(done)
     db_session.refresh(expired)
-    assert pending.ai_summary == EXPECTED_FALLBACK
+    assert pending.ai_summary == _expected_fallback(pending)
     assert done.ai_summary == "Existing summary text that is long enough."
     assert expired.ai_summary is None
 
@@ -291,7 +296,7 @@ async def test_invalid_json_retries_once_then_falls_back_max_two_calls(
     db_session.commit()
 
     assert result.is_fallback is True
-    assert result.summary == EXPECTED_FALLBACK
+    assert result.summary == _expected_fallback(game)
     assert result.fallback_reason is not None
     assert result.fallback_reason.startswith("invalid_json")
     assert len(sdk.calls) == 2
@@ -338,7 +343,7 @@ async def test_reuses_stored_non_fallback_summary_without_calling_gemini(
     assert result.summary == "Stored crisp summary about Starfall Odyssey for PC gamers."
     assert result.genre_tags == ["Action", "RPG"]
     assert result.platform == "PC, Epic Games Store"
-    assert result.expiry == "December 10, 2026 15:00 UTC"
+    assert result.expiry == format_end_date(game.end_date)
     assert result.is_fallback is False
     assert sdk.calls == []
 

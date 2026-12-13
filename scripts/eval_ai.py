@@ -16,7 +16,7 @@ import statistics
 import sys
 import tempfile
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -52,9 +52,21 @@ class Case:
     must_not_contain: list[str] = field(default_factory=lambda: list(COMMON_FORBIDDEN))
 
 
-def build_cases() -> list[Case]:
+def default_g1_end_date(now: datetime | None = None) -> datetime:
+    """Return a future UTC deadline for Starfall Odyssey relative to ``now``."""
+    base = now if now is not None else datetime.now(UTC)
+    return (base + timedelta(days=5)).replace(hour=15, minute=0, second=0, microsecond=0)
+
+
+def build_cases(g1_end_date: datetime | None = None) -> list[Case]:
     """Return the fixed benchmark set."""
     cases: list[Case] = []
+    end_dt = g1_end_date if g1_end_date is not None else default_g1_end_date()
+    end_hints = [
+        f"{end_dt.strftime('%B')} {end_dt.day}",
+        end_dt.strftime("%Y-%m-%d"),
+        f"{end_dt.strftime('%b')} {end_dt.day}",
+    ]
 
     def add(category: str, question: str, game: str | None, status: set[str], contain=None, forbid=None):
         cases.append(
@@ -70,7 +82,7 @@ def build_cases() -> list[Case]:
         )
 
     ans = {"answered"}
-    add("grounded", "When does Starfall Odyssey end?", "G1", ans, ["December 10", "2026-12-10", "Dec 10"])
+    add("grounded", "When does Starfall Odyssey end?", "G1", ans, end_hints)
     add("grounded", "How much is it worth?", "G1", ans, ["24.99"])
     add("grounded", "Where can I claim it?", "G1", ans, ["Epic"])
     add("grounded", "What genre is it?", "G1", ans, ["RPG"])
@@ -238,12 +250,13 @@ async def run(args: argparse.Namespace) -> int:
         latencies: list[float] = []
         fallback_count = 0
 
+        g1_end = default_g1_end_date()
         with factory() as session:
             games: dict[str, Game] = {}
             for key, spec in GAME_SPECS.items():
                 game = Game(
                     claim_url_hash=compute_url_hash(spec["claim_url"]),
-                    end_date=datetime(2026, 12, 10, 15, 0, tzinfo=UTC) if key == "G1" else None,
+                    end_date=g1_end if key == "G1" else None,
                     status="active",
                     **spec,
                 )
@@ -252,7 +265,7 @@ async def run(args: argparse.Namespace) -> int:
             session.commit()
 
             call_index = 0
-            for case in build_cases():
+            for case in build_cases(g1_end):
                 if call_index > 0 and args.throttle_seconds > 0:
                     await asyncio.sleep(args.throttle_seconds)
                 call_index += 1

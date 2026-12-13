@@ -1,7 +1,7 @@
 """Offline mocked tests for TelegramChannel alerts, commands, DM Q&A, and redaction."""
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -33,6 +33,7 @@ from app.core.db import create_session_factory
 from app.core.logging import REDACTED_PLACEHOLDER, setup_logging
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.models import AICallLog, Game, Subscriber, compute_url_hash
+from app.models.game import utc_now
 from tests.ai_fakes import FakeSDK, make_game, respond
 
 
@@ -317,7 +318,7 @@ async def test_telegram_commands_subscribe_privacy_and_latest_zero_ai(
 ) -> None:
     """/start, /help, /subscribe (honest reply + IDs only), /unsubscribe, and /latest (5 max, 0 AI)."""
     session_factory = create_session_factory(db_engine)
-    now = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
+    now = utc_now().replace(microsecond=0)
     with session_factory() as session:
         for idx in range(1, 9):
             make_game(
@@ -727,7 +728,7 @@ async def test_telegram_store_commands_case_insensitive_and_identical_to_typed(
         token = raw_cmd.split()[0]
         msg = Message(
             message_id=10,
-            date=datetime(2026, 12, 10, 12, 0, tzinfo=UTC),
+            date=utc_now().replace(microsecond=0),
             chat=Chat(id=777010, type="private"),
             text=raw_cmd,
             entities=[MessageEntity(type=MessageEntity.BOT_COMMAND, offset=0, length=len(token))],
@@ -999,7 +1000,7 @@ async def test_telegram_store_filters_match_old_generic_and_new_direct_rows(
 ) -> None:
     """Telegram /latest <store> and DM store queries match both old generic and new store rows."""
     factory = create_session_factory(db_engine)
-    now = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
+    now = utc_now().replace(microsecond=0)
     with factory() as session:
         make_game(
             session,

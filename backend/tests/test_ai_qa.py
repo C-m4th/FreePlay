@@ -17,11 +17,13 @@ from app.ai.fallback import (
     OFF_TOPIC_MESSAGE,
     build_fallback_answer,
     build_fallback_summary,
+    format_end_date,
 )
 from app.ai.prompts import build_compact_game_index, build_game_metadata
 from app.ai.qa import GameNotFoundError, GroundedQA
 from app.core.config import Settings
 from app.models import AICallLog
+from app.models.game import utc_now
 from tests.ai_fakes import FakeSDK, hang, make_game, make_second_game, raise_, respond
 
 
@@ -241,12 +243,13 @@ async def test_answered_without_citations_is_rejected(
     qa, _sdk = _qa(ai_settings, respond(_answer_json("answered", "It is great.", [])))
     result = await qa.answer(db_session, question="When does it end?", game_id=game.id)
     assert result.is_fallback is True
-    assert "December 10, 2026" in result.answer
+    assert format_end_date(game.end_date) in result.answer
 
 
 async def test_ai_success_uses_ai_disclaimer(ai_settings: Settings, db_session: Session) -> None:
     game = make_game(db_session)
-    reply = _answer_json("answered", "It ends on December 10, 2026.", ["end_date"])
+    end_text = format_end_date(game.end_date)
+    reply = _answer_json("answered", f"It ends on {end_text}.", ["end_date"])
     qa, _sdk = _qa(ai_settings, respond(reply))
     result = await qa.answer(db_session, question="When does it end?", game_id=game.id)
     db_session.commit()
@@ -321,7 +324,7 @@ async def test_ai_failures_fall_back_to_template(
 
     assert result.is_fallback is True
     assert result.status == "answered"
-    assert "December 10, 2026 15:00 UTC" in result.answer
+    assert format_end_date(game.end_date) in result.answer
     assert result.answer.endswith(FALLBACK_DISCLAIMER)
     assert "system prompt" not in result.answer.lower()
     log = _logs(db_session)[0]
@@ -413,7 +416,7 @@ async def test_direct_empty_and_oversized_questions(
         db_session, question="when does this game end " + ("a" * 1000), game_id=game.id
     )
     assert long_res.status == "answered"
-    assert "December 10, 2026" in long_res.answer
+    assert format_end_date(game.end_date) in long_res.answer
     assert long_res.answer.endswith(FALLBACK_DISCLAIMER)
 
 
@@ -533,7 +536,9 @@ async def test_catalog_index_covers_all_active_games_and_selects_relevant_detail
     ai_settings: Settings, db_session: Session
 ) -> None:
     """Catalog Q&A passes a compact index of all active games plus top-8 relevant full records."""
-    base_time = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    now = utc_now().replace(minute=0, second=0, microsecond=0)
+    base_time = now - timedelta(days=9)
+    target_end = (now + timedelta(days=2)).replace(hour=23, minute=59)
     target = make_game(
         db_session,
         source_id="old-epic-1",
@@ -541,7 +546,7 @@ async def test_catalog_index_covers_all_active_games_and_selects_relevant_detail
         normalized_title="strange antiquities epic games giveaway",
         store="epic",
         claim_url="https://www.gamerpower.com/open/strange-antiquities",
-        end_date=datetime(2026, 12, 10, 23, 59, tzinfo=UTC),
+        end_date=target_end,
         worth="$17.99",
     )
     target.first_seen = base_time
@@ -557,19 +562,20 @@ async def test_catalog_index_covers_all_active_games_and_selects_relevant_detail
         extra.first_seen = base_time + timedelta(hours=i)
     db_session.commit()
 
+    target_end_str = format_end_date(target_end)
     qa, sdk = _qa(
         ai_settings,
         respond(
             _answer_json(
                 "answered",
-                "Strange Antiquities ends on December 10, 2026 23:59 UTC.",
+                f"Strange Antiquities ends on {target_end_str}.",
                 ["end_date", "title"],
             )
         ),
     )
     result = await qa.answer(db_session, question="When does Strange Antiquities end?")
     assert result.status == "answered"
-    assert "December 10, 2026 23:59 UTC" in result.answer
+    assert target_end_str in result.answer
 
     prompt = sdk.calls[0]["contents"]
     idx_raw = prompt.split("<active_catalog_index>")[1].split("</active_catalog_index>")[0]

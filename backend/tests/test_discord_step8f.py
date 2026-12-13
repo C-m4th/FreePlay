@@ -1,7 +1,7 @@
 """End-to-end offline verification suite for Step 8f Discord improvements."""
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -23,6 +23,7 @@ from app.core.config import Settings
 from app.core.db import create_session_factory
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.models import Game
+from app.models.game import utc_now
 from tests.ai_fakes import FakeSDK, make_game, respond
 
 
@@ -113,7 +114,7 @@ async def test_step8f_store_commands_match_latest_and_ask_identically(
 ) -> None:
     """/steam, /epicgames, /gog match /latest <store> and typed /ask catalog replies identically."""
     factory = create_session_factory(db_engine)
-    now = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
+    now = utc_now().replace(microsecond=0)
     with factory() as session:
         for i in range(1, 7):
             make_game(
@@ -198,7 +199,7 @@ async def test_step8f_mixed_store_fixtures_zero_one_five_and_eight_games(
 ) -> None:
     """Mixed-store fixtures with 0, 1, 5, and 8 matching games render exact counts, notes, and pointer."""
     factory = create_session_factory(db_engine)
-    now = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
+    now = utc_now().replace(microsecond=0)
     with factory() as session:
         # 0 GOG
         # 1 Epic
@@ -277,6 +278,7 @@ async def test_step8f_mixed_store_fixtures_zero_one_five_and_eight_games(
 
 def test_step8f_five_long_summary_games_stay_within_embed_limits() -> None:
     """5 games with long AI summaries stay within Discord limits under both normal and split budgets."""
+    future_end = (utc_now() + timedelta(days=12)).replace(hour=23, minute=59, second=0, microsecond=0)
     long_games = [
         Game(
             id=i,
@@ -290,7 +292,7 @@ def test_step8f_five_long_summary_games_stay_within_embed_limits() -> None:
             worth="$24.99",
             platforms=["Windows"],
             genres=["RPG"],
-            end_date=datetime(2026, 12, 24, 23, 59, tzinfo=UTC),
+            end_date=future_end,
             ai_summary="Detailed spoiler-free tactical overview. " * 25,
             ai_is_fallback=False,
         )

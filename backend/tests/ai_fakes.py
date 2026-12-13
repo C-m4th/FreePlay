@@ -2,13 +2,15 @@
 
 import asyncio
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.ai.fallback import format_end_date
 from app.models import Game, compute_url_hash
+from app.models.game import utc_now
 
 Behavior = Callable[[], Any]
 
@@ -76,8 +78,27 @@ def sequence(*behaviors: Behavior) -> Behavior:
     return _next
 
 
+def default_future_end_date(now: datetime | None = None) -> datetime:
+    """Return a deterministic future UTC deadline relative to ``now``."""
+    base = (now or utc_now()).replace(minute=0, second=0, microsecond=0)
+    return base + timedelta(days=5)
+
+
+def make_valid_summary_json(end_date: datetime | None = None) -> str:
+    """Build valid strict summary JSON matching ``end_date`` (date-free if None)."""
+    expiry = format_end_date(end_date) if end_date is not None else "Limited time"
+    return (
+        '{"summary": "Explore a vast galaxy in this free action RPG available for a limited time.", '
+        '"genre_tags": ["Action", "RPG"], '
+        '"platform": "PC, Epic Games Store", '
+        f'"expiry": "{expiry}"}}'
+    )
+
+
 def make_game(session: Session, **overrides: Any) -> Game:
     """Seed the default 'Starfall Odyssey' giveaway (override any column)."""
+    now = utc_now().replace(microsecond=0)
+    first_seen = overrides.get("first_seen") or (now - timedelta(hours=1))
     values: dict[str, Any] = {
         "title": "Starfall Odyssey",
         "normalized_title": "starfall odyssey",
@@ -87,11 +108,13 @@ def make_game(session: Session, **overrides: Any) -> Game:
         "source_attribution": "GamerPower (https://www.gamerpower.com)",
         "claim_url": "https://www.gamerpower.com/open/starfall-odyssey",
         "description_raw": "A space exploration RPG.",
-        "end_date": datetime(2026, 12, 10, 15, 0, tzinfo=UTC),
+        "end_date": default_future_end_date(now),
         "worth": "$24.99",
         "genres": ["Action", "RPG"],
         "platforms": ["PC", "Epic Games Store"],
         "min_specs": None,
+        "first_seen": first_seen,
+        "updated_at": first_seen,
         "status": "active",
     }
     values.update(overrides)
@@ -125,9 +148,4 @@ def make_second_game(session: Session, **overrides: Any) -> Game:
     return make_game(session, **values)
 
 
-VALID_SUMMARY_JSON = (
-    '{"summary": "Explore a vast galaxy in this free action RPG available for a limited time.", '
-    '"genre_tags": ["Action", "RPG"], '
-    '"platform": "PC, Epic Games Store", '
-    '"expiry": "December 10, 2026 15:00 UTC"}'
-)
+VALID_SUMMARY_JSON = make_valid_summary_json(None)

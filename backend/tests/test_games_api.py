@@ -1,6 +1,6 @@
 """API tests for GET /api/games and GET /api/games/{id}."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.db import create_session_factory
 from app.models import Game, compute_url_hash
+from app.models.game import utc_now
 from app.scheduler import run_expiry_job
 
 
@@ -25,7 +26,7 @@ def _seed_game(
     end_date: datetime | None = None,
     first_seen: datetime | None = None,
 ) -> Game:
-    now = first_seen or datetime.now(UTC)
+    now = first_seen or utc_now().replace(microsecond=0)
     game = Game(
         title=title,
         normalized_title=normalized_title,
@@ -62,7 +63,7 @@ def test_get_games_filters_active_only_and_store_aliases(
     db_session: Session,
 ) -> None:
     """GET /api/games supports active_only filtering, canonical store aliases, and pagination."""
-    base_time = datetime(2026, 12, 4, 8, 0, 0, tzinfo=UTC)
+    base_time = utc_now().replace(microsecond=0) - timedelta(hours=4)
     epic_active = _seed_game(
         db_session,
         title="Control",
@@ -149,7 +150,7 @@ async def test_expiry_job_hides_expired_games_from_default_api_and_detail_route(
     db_session: Session,
 ) -> None:
     """Running run_expiry_job removes past-due giveaways from default GET /api/games."""
-    now = datetime(2026, 12, 4, 12, 0, 0, tzinfo=UTC)
+    now = utc_now().replace(microsecond=0)
     expiring = _seed_game(
         db_session,
         title="Ending Soon",
@@ -161,6 +162,7 @@ async def test_expiry_job_hides_expired_games_from_default_api_and_detail_route(
         source_attribution="GamerPower (https://www.gamerpower.com)",
         status="active",
         end_date=now - timedelta(minutes=2),
+        first_seen=now - timedelta(hours=1),
     )
 
     assert client.get("/api/games").json()["total"] == 1

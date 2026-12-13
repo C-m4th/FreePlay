@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.ai.client import GeminiClient
 from app.ai.disclaimer import AI_DISCLAIMER
+from app.ai.fallback import format_end_date
 from app.api.chat import get_gemini_client
 from app.core.config import Settings
 from app.core.db import get_db
@@ -79,7 +80,7 @@ def test_chat_api_error_detail_never_exposed_in_http_response(
     assert "bad_schema_field" in log.fallback_reason
     assert "[REDACTED]" in log.fallback_reason
     assert ai_settings.gemini_api_key not in log.fallback_reason
-    assert "December 10, 2026" in body["answer"]
+    assert format_end_date(game.end_date) in body["answer"]
 
 
 def test_chat_catalog_question_without_game_id(client: TestClient, db_session: Session) -> None:
@@ -146,7 +147,8 @@ def test_chat_with_ai_configured(
     ai_settings: Settings, db_engine: Engine, db_session: Session
 ) -> None:
     game = make_game(db_session)
-    reply = '{"status": "answered", "answer": "It ends on December 10, 2026.", "cited_fields": ["end_date"]}'
+    end_text = format_end_date(game.end_date)
+    reply = f'{{"status": "answered", "answer": "It ends on {end_text}.", "cited_fields": ["end_date"]}}'
     for test_client in _build_client(ai_settings, db_engine):
         test_client.app.dependency_overrides[get_gemini_client] = lambda: GeminiClient(
             ai_settings, sdk_client=FakeSDK(respond(reply))
@@ -175,38 +177,3 @@ def test_chat_accepts_unicode_sinhala_question(
     body = response.json()
     assert body["game_ids"] == [game.id]
     assert body["disclaimer"] and body["answer"].endswith(body["disclaimer"])
-
-
-def test_chat_api_error_detail_never_exposed_in_http_response(
-    ai_settings: Settings, db_engine: Engine, db_session: Session
-) -> None:
-    game = make_game(db_session)
-    exc = genai_errors.ClientError(
-        400,
-        {
-            "error": {
-                "code": 400,
-                "status": "INVALID_ARGUMENT",
-                "message": f"secret detail {ai_settings.gemini_api_key} bad_schema_field",
-            }
-        },
-    )
-    for test_client in _build_client(ai_settings, db_engine):
-        test_client.app.dependency_overrides[get_gemini_client] = lambda: GeminiClient(
-            ai_settings, sdk_client=FakeSDK(raise_(exc))
-        )
-        response = test_client.post(
-            "/api/chat", json={"question": "When does it end?", "game_id": game.id}
-        )
-        assert response.status_code == 200
-        body = response.json()
-        assert body["is_fallback"] is True
-        assert "bad_schema_field" not in response.text
-        assert ai_settings.gemini_api_key not in response.text
-        assert "INVALID_ARGUMENT" not in response.text
-    db_session.expire_all()
-    log = db_session.scalars(select(AICallLog)).one()
-    assert log.fallback_reason is not None
-    assert "bad_schema_field" in log.fallback_reason
-    assert "[REDACTED]" in log.fallback_reason
-    assert ai_settings.gemini_api_key not in log.fallback_reason

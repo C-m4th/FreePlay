@@ -1,6 +1,5 @@
 """Guardrails: injection detection, URL allow-list, off-topic gating, disclaimers."""
 
-from datetime import UTC, datetime
 
 import pytest
 
@@ -22,6 +21,7 @@ from app.ai.guardrails import (
     normalize_text,
     sanitize_untrusted_text,
 )
+from app.models.game import utc_now
 from app.schemas.game import GameRead
 
 INJECTIONS = [
@@ -214,7 +214,7 @@ def test_disclaimer_is_idempotent_and_variant_specific() -> None:
 
 
 def _game_read(**overrides: object) -> GameRead:
-    now = datetime(2026, 12, 4, tzinfo=UTC)
+    now = utc_now().replace(microsecond=0)
     values: dict[str, object] = {
         "id": 1,
         "title": "T",

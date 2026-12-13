@@ -1,7 +1,7 @@
 """Regression suite covering 30-game multi-store catalog Q&A, /latest, guardrails, and feedback."""
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -10,12 +10,14 @@ from sqlalchemy.orm import Session
 
 from app.ai.client import GeminiClient
 from app.ai.disclaimer import AI_DISCLAIMER, REFUSAL_DISCLAIMER, TEMPLATE_DISCLAIMER
+from app.ai.fallback import format_end_date
 from app.ai.qa import GroundedQA
 from app.channels import DiscordChannel, TelegramChannel
 from app.channels.formatting import DISCORD_EMBED_MAX_TOTAL, telegram_visible_length
 from app.core.config import Settings
 from app.core.db import create_session_factory
 from app.core.rate_limit import SlidingWindowRateLimiter
+from app.models.game import utc_now
 from tests.ai_fakes import FakeSDK, make_second_game, respond
 
 
@@ -57,44 +59,46 @@ class _DiscordInteractionStub:
         self.followup = _Followup()
 
 
-def _seed_30_active_games(session: Session) -> None:
+def _seed_30_active_games(session: Session) -> datetime:
     """Seed 30 active games across stores (0 GOG, Strange Antiquities oldest Epic at rank 30)."""
-    base_time = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
+    now = utc_now().replace(minute=0, second=0, microsecond=0)
+    base_time = now - timedelta(days=9)
+    strange_end = now + timedelta(hours=6)
     specs: list[tuple[str, str, str | None, datetime | None]] = [
-        # Rank 30 (oldest, beyond old limit=20): Strange Antiquities ending today at 23:59 UTC.
+        # Rank 30 (oldest, beyond old limit=20): Strange Antiquities ending soon.
         (
             "Strange Antiquities (Epic Games) Giveaway",
             "epic",
             "$17.99",
-            datetime(2026, 12, 10, 23, 59, tzinfo=UTC),
+            strange_end,
         ),
         *[
-            (f"DRM-Free Classic {i}", "drm-free", "$9.99", datetime(2026, 12, 18, 18, 0, tzinfo=UTC))
+            (f"DRM-Free Classic {i}", "drm-free", "$9.99", now + timedelta(days=8))
             for i in range(1, 7)
         ],
         *[
-            (f"Itch Indie Gem {i}", "itch", None, datetime(2026, 12, 19, 18, 0, tzinfo=UTC))
+            (f"Itch Indie Gem {i}", "itch", None, now + timedelta(days=9))
             for i in range(1, 6)
         ],
         *[
-            (f"IndieGala Vault {i}", "indiegala", "$4.99", datetime(2026, 12, 20, 18, 0, tzinfo=UTC))
+            (f"IndieGala Vault {i}", "indiegala", "$4.99", now + timedelta(days=10))
             for i in range(1, 5)
         ],
         *[
-            (f"Ubisoft Showcase {i}", "ubisoft", "$29.99", datetime(2026, 12, 21, 18, 0, tzinfo=UTC))
+            (f"Ubisoft Showcase {i}", "ubisoft", "$29.99", now + timedelta(days=11))
             for i in range(1, 4)
         ],
         *[
-            (f"PC Bundle Pick {i}", "pc", "$12.99", datetime(2026, 12, 22, 18, 0, tzinfo=UTC))
+            (f"PC Bundle Pick {i}", "pc", "$12.99", now + timedelta(days=12))
             for i in range(1, 3)
         ],
         *[
-            (f"Steam Deal {i}", "steam", "$14.99", datetime(2026, 12, 23, 18, 0, tzinfo=UTC))
+            (f"Steam Deal {i}", "steam", "$14.99", now + timedelta(days=13))
             for i in range(1, 8)
         ],
         # Two newest Epic games (total Epic = 3, GOG = 0).
-        ("Zi (Epic Games) Giveaway", "epic", "$5.99", datetime(2026, 12, 14, 23, 59, tzinfo=UTC)),
-        ("Julai (Epic Games) Giveaway", "epic", "$7.99", datetime(2026, 12, 14, 23, 59, tzinfo=UTC)),
+        ("Zi (Epic Games) Giveaway", "epic", "$5.99", now + timedelta(days=4)),
+        ("Julai (Epic Games) Giveaway", "epic", "$7.99", now + timedelta(days=4)),
     ]
     assert len(specs) == 30
 
@@ -111,6 +115,7 @@ def _seed_30_active_games(session: Session) -> None:
         )
         game.first_seen = base_time + timedelta(hours=idx)
     session.commit()
+    return strange_end
 
 
 def _tg_channel(settings: Settings, factory: Any, sdk: FakeSDK) -> TelegramChannel:
@@ -297,7 +302,7 @@ async def test_30_game_non_catalog_ai_context_and_count_postcheck(
     """Non-catalog AI query gets all 30 games in index, rank-30 in details, and checks counts."""
     factory = create_session_factory(db_engine)
     with factory() as session:
-        _seed_30_active_games(session)
+        strange_end = _seed_30_active_games(session)
 
     bad_sdk = FakeSDK(
         respond(
@@ -322,4 +327,4 @@ async def test_30_game_non_catalog_ai_context_and_count_postcheck(
     # Hallucinated "two ... Epic" rejected (DB has 3 Epic games) -> deterministic fallback answers end date.
     assert res.is_fallback is True
     assert res.fallback_reason == "ungrounded_answer: mismatched_count"
-    assert "December 10, 2026 23:59 UTC" in res.answer
+    assert format_end_date(strange_end) in res.answer

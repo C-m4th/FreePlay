@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -27,6 +27,7 @@ from app.core.db import create_session_factory
 from app.core.logging import REDACTED_PLACEHOLDER, setup_logging
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.models import AICallLog, Game, Subscriber, compute_url_hash
+from app.models.game import utc_now
 from tests.ai_fakes import FakeSDK, make_game, respond
 
 
@@ -362,7 +363,7 @@ async def test_discord_slash_commands_ask_latest_subscribe_unsubscribe(
 ) -> None:
     """Slash commands defer (<3s), cap /latest to 5 (0 AI), protect privacy, and enforce guardrails."""
     session_factory = create_session_factory(db_engine)
-    now = datetime(2026, 12, 9, 11, 0, tzinfo=UTC)
+    now = utc_now().replace(microsecond=0)
     with session_factory() as session:
         for idx in range(1, 9):
             make_game(
@@ -848,7 +849,7 @@ async def test_discord_store_filters_match_old_generic_and_new_direct_rows(
 ) -> None:
     """Discord /latest <store> and /ask store queries match BOTH legacy generic rows and new rows."""
     factory = create_session_factory(db_engine)
-    now = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
+    now = utc_now().replace(microsecond=0)
     with factory() as session:
         # Old rows with generic store ("drm-free" / "pc") + title suffix
         make_game(

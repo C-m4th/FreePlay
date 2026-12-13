@@ -1,5 +1,6 @@
 """Shared pytest fixtures for isolated DB, settings, and FastAPI TestClient."""
 
+import os
 from collections.abc import Generator
 from pathlib import Path
 
@@ -15,6 +16,37 @@ from app.main import create_app
 
 TEST_ADMIN_PASSWORD = "Expo2026!TestPassword"
 TEST_JWT_SECRET = "unit-test-jwt-secret-key-do-not-use-in-prod-9876543210"
+FREEZE_UTC_ENV = "FREEPLAY_FREEZE_UTC"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def freeze_clock_if_requested() -> Generator[None, None, None]:
+    """Optionally freeze wall-clock time when FREEPLAY_FREEZE_UTC is set.
+
+    Importing ``freezegun`` only inside this opt-in branch ensures pure runtime
+    environments installed solely from ``requirements.txt`` execute ``pytest``
+    without requiring dev-only packages, while importing ``app.main`` first lets
+    Pydantic model schemas compile cleanly before ``freeze_time`` patches ``datetime``.
+    """
+    target = os.environ.get(FREEZE_UTC_ENV, "").strip()
+    if not target:
+        yield
+        return
+
+    try:
+        from freezegun import freeze_time
+    except ImportError as exc:
+        raise pytest.UsageError(
+            f"{FREEZE_UTC_ENV}={target!r} requires dev dependency 'freezegun' "
+            "(pip install -r requirements-dev.txt)."
+        ) from exc
+
+    freezer = freeze_time(target, tick=True)
+    freezer.start()
+    try:
+        yield
+    finally:
+        freezer.stop()
 
 
 @pytest.fixture(scope="session")

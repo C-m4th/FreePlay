@@ -1,7 +1,7 @@
 """End-to-end verification tests for Step 8e Telegram commands, menus, splitting, and URL footer."""
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from html.parser import HTMLParser
 from types import SimpleNamespace
 from typing import Any
@@ -34,6 +34,7 @@ from app.core.config import Settings
 from app.core.db import create_session_factory
 from app.core.logging import setup_logging
 from app.core.rate_limit import SlidingWindowRateLimiter
+from app.models.game import utc_now
 from tests.ai_fakes import FakeSDK, make_game, respond
 
 
@@ -142,7 +143,7 @@ async def test_step8e_list_sizes_8_3_0_and_discord_unchanged(
     assert TEMPLATE_DISCLAIMER in empty_reply
 
     # 3 games -> shows 3 without "Showing" note
-    now = datetime(2026, 12, 11, 10, 0, tzinfo=UTC)
+    now = utc_now().replace(microsecond=0)
     with factory() as session:
         for i in range(1, 4):
             make_game(
@@ -228,7 +229,7 @@ async def test_step8e_mixed_case_commands_and_identical_store_paths(
     for text, key in (("/Steam", "steam"), ("/EpicGames", "epicgames"), ("/GOG", "gog")):
         msg = Message(
             message_id=20,
-            date=datetime(2026, 12, 11, 10, 0, tzinfo=UTC),
+            date=utc_now().replace(microsecond=0),
             chat=Chat(id=910002, type="private"),
             text=text,
             entities=[MessageEntity(type=MessageEntity.BOT_COMMAND, offset=0, length=len(text))],
@@ -273,7 +274,7 @@ async def test_step8e_multipart_split_balanced_html_malicious_title_and_footer_v
 ) -> None:
     """7(c), 7(d), 7(e): 2-3 valid HTML parts <=4096, 1 footer, GamerPower links, safe against injection."""
     factory = create_session_factory(db_engine)
-    now = datetime(2026, 12, 11, 10, 0, tzinfo=UTC)
+    now = utc_now().replace(microsecond=0)
     with factory() as session:
         for i in range(1, 7):
             title = (
