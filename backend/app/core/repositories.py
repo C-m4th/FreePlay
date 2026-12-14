@@ -36,6 +36,7 @@ RECONCILE_SNAPSHOT_EVENT_TYPE = "reconcile.source_snapshot"
 RECONCILE_ABORTED_EVENT_TYPE = "reconcile.aborted"
 RECONCILE_SKIPPED_EVENT_TYPE = "reconcile.skipped_anomalous"
 EXPIRED_MISSING_EVENT_TYPE = "expired.missing_from_source"
+INGEST_SKIPPED_UNCONFIRMED_RSS_EVENT_TYPE = "ingest.skipped_unconfirmed_rss"
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -237,6 +238,10 @@ class GameRepository:
         if existing.status == "expired" and GameRepository.is_merged_duplicate(
             session, existing.id
         ):
+            return False
+
+        # Never reactivate or mutate an already-expired giveaway from an RSS entry.
+        if existing.status == "expired" and item.source == "rss":
             return False
 
         changed = False

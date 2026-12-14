@@ -46,6 +46,7 @@ _RECONCILER_EXPORTS = frozenset(
         "StoredReconcileState",
         "load_confirmed_game_ids",
         "load_latest_source_state",
+        "match_normalized_item_in_snapshot",
         "reconcile_snapshots",
     }
 )
@@ -87,6 +88,7 @@ __all__ = [
     "deduplicate_batch",
     "load_confirmed_game_ids",
     "load_latest_source_state",
+    "match_normalized_item_in_snapshot",
     "merge_normalized_games",
     "normalize_raw_item",
     "normalize_store",

@@ -18,7 +18,7 @@ from app.core.repositories import (
     AuditLogRepository,
     GameRepository,
 )
-from app.ingestion.base import SnapshotEntry, SourceActiveSnapshot
+from app.ingestion.base import NormalizedGame, SnapshotEntry, SourceActiveSnapshot
 from app.ingestion.normalizer import (
     extract_gamerpower_slug,
     is_gamerpower_attributed_metadata,
@@ -172,6 +172,23 @@ def match_game_in_snapshot(
 
     if source_name == "gamerpower":
         for candidate_url in (game.claim_url, game.source_id):
+            slug = extract_gamerpower_slug(candidate_url)
+            if slug and slug in snapshot.entries_by_slug:
+                return snapshot.entries_by_slug[slug]
+    return None
+
+
+def match_normalized_item_in_snapshot(
+    item: NormalizedGame,
+    snapshot: SourceActiveSnapshot,
+) -> SnapshotEntry | None:
+    """Match an incoming normalized giveaway against a complete official API snapshot."""
+    sid = (item.source_id or "").strip()
+    if sid and sid in snapshot.entries_by_id:
+        return snapshot.entries_by_id[sid]
+
+    if snapshot.source.strip().lower() == "gamerpower":
+        for candidate_url in (item.claim_url, item.source_id):
             slug = extract_gamerpower_slug(candidate_url)
             if slug and slug in snapshot.entries_by_slug:
                 return snapshot.entries_by_slug[slug]

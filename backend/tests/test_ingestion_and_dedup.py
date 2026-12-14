@@ -495,13 +495,28 @@ async def test_conservative_dedup_prevents_false_positives_and_never_reactivates
             return_value=httpx.Response(200, json=cs_payload)
         )
         mock_http.get("https://www.gamerpower.com/rss/pc").mock(
+            return_value=httpx.Response(200, text="<rss><channel></channel></rss>")
+        )
+        report_api = await pipeline.run(db_session, now=datetime(2026, 12, 12, 10, 0, tzinfo=UTC))
+
+    assert report_api.inserted == 4
+    assert report_api.batch_duplicates_skipped == 0
+
+    with respx.mock() as mock_http:
+        mock_http.get("https://www.gamerpower.com/api/giveaways").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        mock_http.get("https://www.cheapshark.com/api/1.0/deals").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        mock_http.get("https://www.gamerpower.com/rss/pc").mock(
             return_value=httpx.Response(200, text=rss_xml)
         )
-        report = await pipeline.run(db_session, now=datetime(2026, 12, 12, 10, 0, tzinfo=UTC))
+        report_rss = await pipeline.run(db_session, now=datetime(2026, 12, 12, 10, 30, tzinfo=UTC))
 
     # All 8 distinct titles/stores remain separate rows (no over-merging).
-    assert report.inserted == 8
-    assert report.batch_duplicates_skipped == 0
+    assert report_rss.inserted == 4
+    assert report_rss.batch_duplicates_skipped == 0
     assert db_session.query(Game).count() == 8
 
     # Active-first lookup + merged duplicate protection:

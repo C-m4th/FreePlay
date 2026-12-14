@@ -13,6 +13,7 @@ from app.core.config import Settings
 from app.core.db import create_session_factory
 from app.core.repositories import (
     EXPIRED_MISSING_EVENT_TYPE,
+    INGEST_SKIPPED_UNCONFIRMED_RSS_EVENT_TYPE,
     MERGED_DUPLICATE_EVENT_TYPE,
     MERGED_DUPLICATE_REASON,
     RECONCILE_ABORTED_EVENT_TYPE,
@@ -23,7 +24,11 @@ from app.core.repositories import (
 from app.ingestion.base import SnapshotEntry, SourceActiveSnapshot
 from app.ingestion.gamerpower import GamerPowerSource
 from app.ingestion.pipeline import IngestionPipeline
-from app.ingestion.reconciler import load_latest_source_state, reconcile_snapshots
+from app.ingestion.reconciler import (
+    load_confirmed_game_ids,
+    load_latest_source_state,
+    reconcile_snapshots,
+)
 from app.models import AuditLog, Game, compute_url_hash
 from app.models.game import utc_now
 from app.scheduler import run_expiry_job, run_ingestion_job
@@ -597,3 +602,293 @@ def test_env_example_matches_all_settings_fields() -> None:
     }
     expected = {name.upper() for name in Settings.model_fields}
     assert expected == keys
+
+
+async def test_rss_item_absent_from_valid_snapshot_is_not_inserted_and_logs_audit(
+    test_settings: Settings,
+    db_session: Session,
+) -> None:
+    """When a valid GP snapshot exists, unconfirmed RSS entries are skipped and audit-logged."""
+    now = utc_now().replace(microsecond=0)
+    future_end = (now + timedelta(days=7)).strftime("%Y-%m-%d 23:59:59")
+    gp_payload = [
+        {
+            "id": 9101,
+            "title": "Active Steam Offer (Steam) Giveaway",
+            "open_giveaway_url": "https://www.gamerpower.com/open/active-steam-offer",
+            "platforms": "PC, Steam",
+            "type": "Game",
+            "status": "Active",
+            "end_date": future_end,
+        }
+    ]
+    rss_xml = """<?xml version="1.0" encoding="UTF-8" ?>
+    <rss version="2.0">
+      <channel>
+        <item>
+          <title>Dying Light - Hellraid (Epic Games) Giveaway</title>
+          <link>https://www.gamerpower.com/dying-light-hellraid</link>
+          <guid>https://www.gamerpower.com/dying-light-hellraid</guid>
+          <description>Expired item still lingering in RSS.</description>
+        </item>
+      </channel>
+    </rss>"""
+
+    pipeline = IngestionPipeline(test_settings)
+    with respx.mock() as mock_http:
+        mock_http.get("https://www.gamerpower.com/api/giveaways").mock(
+            return_value=httpx.Response(200, json=gp_payload)
+        )
+        mock_http.get("https://www.cheapshark.com/api/1.0/deals").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        mock_http.get("https://www.gamerpower.com/rss/pc").mock(
+            return_value=httpx.Response(200, text=rss_xml)
+        )
+        report = await pipeline.run(db_session, now=now)
+
+    assert report.inserted == 1
+    assert report.skipped_unconfirmed_rss == 1
+    assert [g.title for g in db_session.scalars(select(Game)).all()] == [
+        "Active Steam Offer (Steam) Giveaway"
+    ]
+    skip_audits = list(
+        db_session.scalars(
+            select(AuditLog).where(AuditLog.event_type == INGEST_SKIPPED_UNCONFIRMED_RSS_EVENT_TYPE)
+        ).all()
+    )
+    assert len(skip_audits) == 1
+    assert skip_audits[0].details["slug"] == "dying-light-hellraid"
+    assert skip_audits[0].details["reason"] == "not_in_valid_api_snapshot"
+
+
+async def test_rss_inserted_unconfirmed_during_api_outage_then_confirmed_on_recovery(
+    test_settings: Settings,
+    db_session: Session,
+) -> None:
+    """Outage RSS items insert unconfirmed, then confirm + enrich on API recovery with 0 dups."""
+    t1 = utc_now().replace(microsecond=0)
+    t2 = t1 + timedelta(minutes=30)
+    dlc_end_dt = t1 + timedelta(days=10)
+    dlc_end_str = dlc_end_dt.strftime("%Y-%m-%d 23:59:59")
+    rss_xml = """<?xml version="1.0" encoding="UTF-8" ?>
+    <rss version="2.0">
+      <channel>
+        <item>
+          <title>World of Tanks — Holiday Pack Giveaway</title>
+          <link>https://www.gamerpower.com/world-of-tanks-holiday-pack</link>
+          <guid>https://www.gamerpower.com/world-of-tanks-holiday-pack</guid>
+          <description>In-game pack via RSS.</description>
+        </item>
+      </channel>
+    </rss>"""
+
+    pipeline = IngestionPipeline(test_settings)
+    with respx.mock() as mock_http:
+        mock_http.get("https://www.gamerpower.com/api/giveaways").mock(
+            return_value=httpx.Response(500, text="GP outage")
+        )
+        mock_http.get("https://www.cheapshark.com/api/1.0/deals").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        mock_http.get("https://www.gamerpower.com/rss/pc").mock(
+            return_value=httpx.Response(200, text=rss_xml)
+        )
+        outage_report = await pipeline.run(db_session, now=t1)
+
+    assert outage_report.inserted == 1
+    assert outage_report.skipped_unconfirmed_rss == 0
+    wot = db_session.scalars(select(Game)).one()
+    assert wot.source == "rss"
+    assert wot.end_date is None
+    assert wot.id not in load_confirmed_game_ids(db_session)
+
+    gp_recovery_payload = [
+        {
+            "id": 9201,
+            "title": "World of Tanks Holiday Pack",
+            "open_giveaway_url": "https://www.gamerpower.com/open/world-of-tanks-holiday-pack",
+            "platforms": "PC, Wargaming",
+            "type": "DLC",
+            "status": "Active",
+            "end_date": dlc_end_str,
+        }
+    ]
+    with respx.mock() as mock_http:
+        mock_http.get("https://www.gamerpower.com/api/giveaways").mock(
+            return_value=httpx.Response(200, json=gp_recovery_payload)
+        )
+        mock_http.get("https://www.cheapshark.com/api/1.0/deals").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        mock_http.get("https://www.gamerpower.com/rss/pc").mock(
+            return_value=httpx.Response(200, text=rss_xml)
+        )
+        recovery_report = await pipeline.run(db_session, now=t2)
+
+    assert recovery_report.inserted == 0
+    assert recovery_report.skipped_unconfirmed_rss == 0
+    assert recovery_report.end_dates_enriched == 1
+    assert db_session.query(Game).count() == 1
+    db_session.refresh(wot)
+    assert wot.id in load_confirmed_game_ids(db_session)
+    assert wot.end_date == datetime.strptime(dlc_end_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+
+
+async def test_rss_slug_match_confirms_and_enriches_five_dlc_rows(
+    test_settings: Settings,
+    db_session: Session,
+) -> None:
+    """Five live-shaped DLC RSS rows match by slug in ?platform=pc, confirm, and fill end_date."""
+    now = utc_now().replace(microsecond=0)
+    dlc_specs = [
+        ("world-of-tanks-pack", "World of Tanks Pack (PC) Giveaway", 5),
+        ("world-of-warships-pack", "World of Warships Pack (Steam) Giveaway", 8),
+        ("star-trek-online-bundle", "Star Trek Online Bundle (Arc) Giveaway", 11),
+        ("neverwinter-starter-pack", "Neverwinter Starter Pack (Epic Games) Giveaway", 14),
+        ("the-sims-4-celebration-bundle", "The Sims 4 Celebration Bundle (EA App) Giveaway", 17),
+    ]
+    for idx, (slug, title, _days) in enumerate(dlc_specs, start=20):
+        db_session.add(
+            Game(
+                id=idx,
+                title=title,
+                normalized_title=title.lower(),
+                store="pc",
+                source="rss",
+                source_id=f"https://www.gamerpower.com/{slug}",
+                source_attribution="GamerPower (https://www.gamerpower.com)",
+                claim_url=f"https://www.gamerpower.com/{slug}",
+                claim_url_hash=compute_url_hash(f"https://www.gamerpower.com/{slug}"),
+                end_date=None,
+                first_seen=now - timedelta(days=3),
+                updated_at=now - timedelta(days=3),
+                status="active",
+            )
+        )
+    db_session.commit()
+
+    rss_items = "\n".join(
+        f"""<item>
+          <title>{title}</title>
+          <link>https://www.gamerpower.com/{slug}</link>
+          <guid>https://www.gamerpower.com/{slug}</guid>
+          <description>Limited-time in-game DLC offer.</description>
+        </item>"""
+        for slug, title, _days in dlc_specs
+    )
+    rss_xml = f'<?xml version="1.0" encoding="UTF-8" ?><rss version="2.0"><channel>{rss_items}</channel></rss>'
+    gp_payload = [
+        {
+            "id": 9300 + offset,
+            "title": title,
+            "open_giveaway_url": f"https://www.gamerpower.com/open/{slug}",
+            "platforms": "PC",
+            "type": "DLC",
+            "status": "Active",
+            "end_date": (now + timedelta(days=days)).strftime("%Y-%m-%d 23:59:59"),
+        }
+        for offset, (slug, title, days) in enumerate(dlc_specs)
+    ]
+
+    pipeline = IngestionPipeline(test_settings)
+    with respx.mock() as mock_http:
+        mock_http.get("https://www.gamerpower.com/api/giveaways").mock(
+            return_value=httpx.Response(200, json=gp_payload)
+        )
+        mock_http.get("https://www.cheapshark.com/api/1.0/deals").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        mock_http.get("https://www.gamerpower.com/rss/pc").mock(
+            return_value=httpx.Response(200, text=rss_xml)
+        )
+        report = await pipeline.run(db_session, now=now)
+
+    assert report.inserted == 0
+    assert report.skipped_unconfirmed_rss == 0
+    assert report.end_dates_enriched == 5
+    confirmed = load_confirmed_game_ids(db_session)
+    assert {20, 21, 22, 23, 24}.issubset(confirmed)
+    for row in db_session.scalars(select(Game).order_by(Game.id.asc())).all():
+        assert row.status == "active"
+        assert row.end_date is not None
+
+
+async def test_expired_row_reappearing_in_rss_never_reactivates_or_creates_new_row(
+    test_settings: Settings,
+    db_session: Session,
+) -> None:
+    """An already-expired DB giveaway re-appearing in RSS neither reactivates nor duplicates."""
+    now = utc_now().replace(microsecond=0)
+    future_end = (now + timedelta(days=5)).strftime("%Y-%m-%d 23:59:59")
+    expired_row = make_game(
+        db_session,
+        id=34,
+        title="Dying Light - Hellraid (Epic Games) Giveaway",
+        normalized_title="dying light hellraid",
+        store="epic",
+        source="rss",
+        source_id="https://www.gamerpower.com/dying-light-hellraid",
+        claim_url="https://www.gamerpower.com/dying-light-hellraid",
+        end_date=None,
+        status="expired",
+    )
+    rss_xml = """<?xml version="1.0" encoding="UTF-8" ?>
+    <rss version="2.0">
+      <channel>
+        <item>
+          <title>Dying Light - Hellraid (Epic Games) Giveaway</title>
+          <link>https://www.gamerpower.com/dying-light-hellraid</link>
+          <guid>https://www.gamerpower.com/dying-light-hellraid</guid>
+          <description>Zombie raid pack.</description>
+        </item>
+      </channel>
+    </rss>"""
+    gp_payload = [
+        {
+            "id": 9401,
+            "title": "Unrelated Active Game (Steam) Giveaway",
+            "open_giveaway_url": "https://www.gamerpower.com/open/unrelated-active",
+            "platforms": "PC, Steam",
+            "type": "Game",
+            "status": "Active",
+            "end_date": future_end,
+        }
+    ]
+
+    pipeline = IngestionPipeline(test_settings)
+    # Case A: valid GP snapshot excludes Hellraid -> skipped, logged, never reactivated.
+    with respx.mock() as mock_http:
+        mock_http.get("https://www.gamerpower.com/api/giveaways").mock(
+            return_value=httpx.Response(200, json=gp_payload)
+        )
+        mock_http.get("https://www.cheapshark.com/api/1.0/deals").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        mock_http.get("https://www.gamerpower.com/rss/pc").mock(
+            return_value=httpx.Response(200, text=rss_xml)
+        )
+        rep_valid = await pipeline.run(db_session, now=now)
+
+    assert rep_valid.skipped_unconfirmed_rss == 1
+    assert db_session.query(Game).count() == 2
+    db_session.refresh(expired_row)
+    assert expired_row.status == "expired"
+
+    # Case B: GP outage -> _merge_existing_game refuses RSS reactivation or duplication.
+    with respx.mock() as mock_http:
+        mock_http.get("https://www.gamerpower.com/api/giveaways").mock(
+            return_value=httpx.Response(503, text="GP temporary unavailable")
+        )
+        mock_http.get("https://www.cheapshark.com/api/1.0/deals").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        mock_http.get("https://www.gamerpower.com/rss/pc").mock(
+            return_value=httpx.Response(200, text=rss_xml)
+        )
+        rep_outage = await pipeline.run(db_session, now=now + timedelta(minutes=30))
+
+    assert rep_outage.inserted == 0
+    assert db_session.query(Game).count() == 2
+    db_session.refresh(expired_row)
+    assert expired_row.status == "expired"

@@ -10,7 +10,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.core.repositories import AuditLogRepository, GameRepository
+from app.core.repositories import (
+    INGEST_SKIPPED_UNCONFIRMED_RSS_EVENT_TYPE,
+    AuditLogRepository,
+    GameRepository,
+)
 from app.ingestion.base import (
     NormalizedGame,
     Source,
@@ -21,8 +25,13 @@ from app.ingestion.base import (
 from app.ingestion.cheapshark import CheapSharkSource
 from app.ingestion.dedup import deduplicate_batch
 from app.ingestion.gamerpower import GamerPowerSource
-from app.ingestion.normalizer import normalize_raw_item
-from app.ingestion.reconciler import reconcile_snapshots
+from app.ingestion.normalizer import extract_gamerpower_slug, normalize_raw_item
+from app.ingestion.reconciler import (
+    load_latest_source_state,
+    match_normalized_item_in_snapshot,
+    reconcile_snapshots,
+    validate_snapshot,
+)
 from app.ingestion.rss import RSSSource
 
 logger = logging.getLogger("freeplay.ingestion.pipeline")
@@ -46,6 +55,7 @@ class IngestionReport(BaseModel):
     total_fetched: int = 0
     total_normalized: int = 0
     batch_duplicates_skipped: int = 0
+    skipped_unconfirmed_rss: int = 0
     inserted: int = 0
     updated: int = 0
     unchanged_duplicates: int = 0
@@ -149,12 +159,65 @@ class IngestionPipeline:
 
         unique_items, batch_duplicates_skipped = deduplicate_batch(all_normalized)
 
+        gp_snapshot = snapshots.get("gamerpower")
+        valid_gp_snapshot: SourceActiveSnapshot | None = None
+        if gp_snapshot is not None:
+            prev_gp_state = load_latest_source_state(session, "gamerpower")
+            if validate_snapshot(gp_snapshot, prev_gp_state, self._settings) is None:
+                valid_gp_snapshot = gp_snapshot
+
         inserted = 0
         updated = 0
         unchanged_duplicates = 0
+        skipped_unconfirmed_rss = 0
         new_game_ids: list[int] = []
 
         for item in unique_items:
+            if (
+                item.source == "rss"
+                and valid_gp_snapshot is not None
+                and match_normalized_item_in_snapshot(item, valid_gp_snapshot) is None
+            ):
+                existing = GameRepository.find_by_dedup_keys(
+                    session,
+                    store=item.store,
+                    normalized_title=item.normalized_title,
+                    claim_url_hash=item.claim_url_hash,
+                    claim_url=item.claim_url,
+                    source=item.source,
+                    source_attribution=item.source_attribution,
+                )
+                if existing is not None and existing.status == "active":
+                    unchanged_duplicates += 1
+                    continue
+
+                skipped_unconfirmed_rss += 1
+                slug = extract_gamerpower_slug(item.claim_url) or extract_gamerpower_slug(
+                    item.source_id
+                )
+                AuditLogRepository.record(
+                    session,
+                    event_type=INGEST_SKIPPED_UNCONFIRMED_RSS_EVENT_TYPE,
+                    actor=actor,
+                    message=(
+                        f"Skipped unconfirmed RSS entry '{item.title}' "
+                        f"(slug={slug or 'unknown'}) absent from valid API snapshot"
+                    ),
+                    details={
+                        "slug": slug,
+                        "claim_url": item.claim_url,
+                        "title": item.title,
+                        "source": item.source,
+                        "existing_game_id": existing.id if existing is not None else None,
+                        "reason": (
+                            "already_expired_not_in_snapshot"
+                            if existing is not None
+                            else "not_in_valid_api_snapshot"
+                        ),
+                    },
+                )
+                continue
+
             upsert_result = GameRepository.upsert_game(session, item, now=cutoff)
             if upsert_result.created:
                 inserted += 1
@@ -185,6 +248,7 @@ class IngestionPipeline:
                 "total_fetched": total_fetched,
                 "total_normalized": len(all_normalized),
                 "batch_duplicates_skipped": batch_duplicates_skipped,
+                "skipped_unconfirmed_rss": skipped_unconfirmed_rss,
                 "inserted": inserted,
                 "updated": updated,
                 "unchanged_duplicates": unchanged_duplicates,
@@ -203,6 +267,7 @@ class IngestionPipeline:
             total_fetched=total_fetched,
             total_normalized=len(all_normalized),
             batch_duplicates_skipped=batch_duplicates_skipped,
+            skipped_unconfirmed_rss=skipped_unconfirmed_rss,
             inserted=inserted,
             updated=updated,
             unchanged_duplicates=unchanged_duplicates,
