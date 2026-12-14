@@ -3,9 +3,9 @@
 > Updated by the agent at the end of every phase. Treat this file as the project's memory.
 
 ## Current status
-- Current phase: Phase 3 complete (verified in `docs/PHASE3_TEST_REPORT.md`); **next: Phase 4 — Web Portal + Admin Dashboard**
-- Last completed gate: Phase 3 verified (`352/352` offline tests passing at current date, `2026-12-23`, and `2027-01-15`; clean venv `89.2%` `app/` coverage; live Telegram, Discord & duplicate-repair checks passed)
-- Last git tag: `phase-2-done` (`phase-3-done` ready pending user confirmation)
+- Current phase: Phase 3 — Stale-Offer Remediation (**Step 8h Part (a) complete; Part (b) `scripts/expire_stale.py` next; awaiting dry-run approval before Parts (c)–(d)**)
+- Last completed gate: Phase 3 Step 9 verified (`3fbbebd`); Step 8h Part (a) passing (`359 passed`)
+- Last git tag: `phase-2-done` (`phase-3-done` deferred until Step 8h completes)
 
 ## Phase log
 
@@ -103,6 +103,7 @@
   - **Step 9 Clean-Machine & Security Verification:** Fresh Python `3.13.17` venv (`requirements.txt -c requirements.lock`) passed `pip check` and **`352 passed` (`20.39s`)** without dev tools; after installing `requirements-dev.txt`, passed `pip check`, **`352 passed` (`23.72s`)** with `89.2%` overall `app/` coverage (`app/ai` `92.7%`, `app/channels` `86.3%`, `app/broadcast` `92.2%`, `app/ingestion` `86.6%`, `app/api` `96.7%`), `0` Phase 3 `ruff` errors (`13` pre-existing Phase 0–2 notices), and frozen `2026-12-23` (`26.32s`) / `2027-01-15` (`27.03s`). Full git-history + working-tree scans confirmed **0** real secrets, **0** tracked `.env`/`*.db`/`backups/`, **0** forbidden scraping/WhatsApp libs in code/deps, and **54/54 (`100%`)** `.env.example` parity.
   - **Step 9-2 (`313eaad`, `docs(phase3)`):** Added [`docs/PHASE3_TEST_REPORT.md`](PHASE3_TEST_REPORT.md) with clean-machine coverage, date-freeze audit, security/forbidden-tech scans, `SRS.md` traceability matrix, secret-free live-test evidence, full Step 8c–8g live-defect log, and known limitations.
   - **Step 9-3 (`c7aae73`, `docs(phase3)`):** Aligned [`docs/SRS.md`](SRS.md) (`FR-005` Partial, `FR-041` Email Future Work, `NFR-011` SQLite-only tested, 8 Telegram/8 Discord commands, traceability matrix), [`docs/diagrams/01_use_case.md`](diagrams/01_use_case.md), [`docs/diagrams/03_activity_ingest_enrich_broadcast.md`](diagrams/03_activity_ingest_enrich_broadcast.md), and [`README.md`](../README.md) (setup, bot setup, env summary, ops scripts, single-worker note, limitations).
+  - **Step 8h-a (`feat(ingestion)`):** Added complete official snapshot capture (`SourceActiveSnapshot` via `GET /giveaways?platform=pc` on GamerPower covering `Game`/`DLC`/`Beta`/`Loot`/`Early Access` while ingesting `Game` only, plus `salePrice==0.0` deals on CheapShark), zero-DDL `reconcile.source_snapshot` persistence (`AuditLogRepository.list_operational()` / `exclude_reconcile=True` excluding `reconcile.*` rows), shared `reconcile_snapshots` engine (`two-miss` scheduler rule, non-overwriting `end_date` enrichment from API snapshots, empty/anomalous-drop guards, AND-gated circuit-breaker `>30%` AND `>RECONCILE_MAX_EXPIRE_ABS=10` with immediate `AdminAlertService.send_alert()` cooldown notification, `expired.missing_from_source` audit events, merged-duplicate exclusion), and `RECONCILE_*` settings + `.env.example` parity (`58/58`).
 - **Tests / evidence:**
   - Step 1 (`6697b57`): `pip check` clean, `py_compile` clean, full offline suite **230 passed** (`16.46s`).
   - Step 2 (`0c9b6cc`): `py_compile` clean, full offline suite **237 passed** (`15.38s`).
@@ -146,7 +147,8 @@
   - Step 8g-4 (`024afaa`): `ruff check` **0 errors** on prompt, summarizer, formatting, `resummarize.py`, and tests; full offline suite **351 passed** (`29.80s`).
   - Step 8g-5 (`3953f99`): `ruff check` **0 errors** on `fallback.py`, `test_formatting.py`, and `test_ai_qa.py`; full offline suite **352 passed** (`28.66s`).
   - Step 8g-6 (`4f1b267`): docs-only (`docs/SRS.md`, `docs/PROGRESS.md`); full offline suite re-verified green (**352 passed** across `29` test files).
-  - Step 9 (`e7bcf94`, `313eaad`, `c7aae73`): clean venv (`requirements.txt -c requirements.lock`) **352 passed** (`20.39s`) without dev deps; with dev deps (`pytest-cov`, `freezegun`) **352 passed** (`23.72s`, `89.2%` `app/` coverage); frozen **`2026-12-23T12:00:00Z`** & **`2027-01-15T12:00:00Z`** both **352 passed**; `ruff` **0 errors** across all Phase 3 / Step 9 files (`13` pre-existing Phase 0–2 notices); git-history secret scan, forbidden-tech scan, and `54/54` `.env.example` check clean.
+  - Step 9 (`e7bcf94`, `313eaad`, `c7aae73`, `3fbbebd`): clean venv (`requirements.txt -c requirements.lock`) **352 passed** (`20.39s`) without dev deps; with dev deps (`pytest-cov`, `freezegun`) **352 passed** (`23.72s`, `89.2%` `app/` coverage); frozen **`2026-12-23T12:00:00Z`** & **`2027-01-15T12:00:00Z`** both **352 passed**; `ruff` **0 errors** across all Phase 3 / Step 9 files (`13` pre-existing Phase 0–2 notices); git-history secret scan, forbidden-tech scan, and `54/54` `.env.example` check clean.
+  - Step 8h-a (`feat(ingestion)`): `ruff check` **0 errors** on all 11 touched/new files; full offline suite **359 passed** (`29.33s`) including `test_reconciler.py`.
 - **Phase 3 Defence Notes (Architecture, Data Flow & 5 Examiner Q&As):**
   - *What Phase 3 built:* A pluggable `Channel` plugin architecture (`TelegramChannel`, `DiscordChannel`, coordinated by `ChannelManager`), a fault-isolated multi-channel `BroadcastDispatcher` with persistent `BroadcastLog` idempotency and bounded backoff, `AdminAlertService` failure alerting, targeted pre-broadcast AI enrichment, and zero-AI catalog/command parity across Telegram and Discord.
   - *Examiner Q1 — How does FreePlay guarantee one channel outage never stops other channels or causes duplicate alerts after a crash?* Each channel executes inside an isolated `try/except` in `BroadcastDispatcher`, and each `(game_id, channel_name)` outcome commits immediately to `BroadcastLog` where `"sent"` is strictly terminal (`record_outcome()` never overwrites `"sent"`) while an `asyncio.Lock` serializes concurrent sweeps.

@@ -7,7 +7,14 @@ from typing import Any
 import httpx
 
 from app.core.config import Settings
-from app.ingestion.base import RawGameItem, Source, SourceFetchError, open_http_client
+from app.ingestion.base import (
+    RawGameItem,
+    SnapshotEntry,
+    Source,
+    SourceActiveSnapshot,
+    SourceFetchError,
+    open_http_client,
+)
 
 logger = logging.getLogger("freeplay.ingestion.cheapshark")
 
@@ -72,7 +79,8 @@ class CheapSharkSource(Source):
         return "cheapshark"
 
     async def fetch(self, client: httpx.AsyncClient | None = None) -> list[RawGameItem]:
-        """Fetch free deals from CheapShark /deals?upperPrice=0."""
+        """Fetch free deals from CheapShark /deals?upperPrice=0 and capture snapshot."""
+        self.last_active_snapshot = None
         endpoint = f"{self._base_url}/deals"
         params = {"upperPrice": "0", "onSale": "1", "pageSize": "60"}
 
@@ -124,10 +132,24 @@ class CheapSharkSource(Source):
                 await self._refresh_store_map(active_client)
 
         items: list[RawGameItem] = []
+        active_ids: set[str] = set()
+        entries_by_id: dict[str, SnapshotEntry] = {}
         for entry in payload:
             parsed = self._parse_deal(entry)
             if parsed is not None:
                 items.append(parsed)
+                if parsed.source_id:
+                    active_ids.add(parsed.source_id)
+                    entries_by_id.setdefault(
+                        parsed.source_id,
+                        SnapshotEntry(source_id=parsed.source_id, title=parsed.title),
+                    )
+        self.last_active_snapshot = SourceActiveSnapshot(
+            source=self.name,
+            active_count=len(items),
+            active_ids=active_ids,
+            entries_by_id=entries_by_id,
+        )
         return items
 
     async def _refresh_store_map(self, client: httpx.AsyncClient) -> None:

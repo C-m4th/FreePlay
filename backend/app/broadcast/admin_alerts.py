@@ -99,6 +99,47 @@ class AdminAlertService:
         if state.consecutive_failures < threshold:
             return False
 
+        return await self._deliver_alert(
+            component,
+            state,
+            alert_text=(
+                f"[FreePlay Alert] Component '{component}' failed "
+                f"{state.consecutive_failures} consecutive times.\n"
+                f"Latest error: {sanitized}"
+            ),
+            summary_detail=sanitized,
+            actor=actor,
+        )
+
+    async def send_alert(
+        self,
+        component: str,
+        message: BaseException | str,
+        *,
+        actor: str = "system",
+    ) -> bool:
+        """Send an immediate cooldown-protected admin alert (for circuit-breaker aborts)."""
+        sanitized = sanitize_error_message(message, self._settings)
+        state = self._states.setdefault(component, _ComponentAlertState())
+        state.consecutive_failures += 1
+        state.last_error = sanitized
+        return await self._deliver_alert(
+            component,
+            state,
+            alert_text=f"[FreePlay Alert] Component '{component}': {sanitized}",
+            summary_detail=sanitized,
+            actor=actor,
+        )
+
+    async def _deliver_alert(
+        self,
+        component: str,
+        state: _ComponentAlertState,
+        *,
+        alert_text: str,
+        summary_detail: str,
+        actor: str,
+    ) -> bool:
         now_mono = float(self._monotonic())
         cooldown = float(self._settings.admin_alert_cooldown_seconds)
         if state.last_alert_at is not None and (now_mono - state.last_alert_at) < cooldown:
@@ -121,12 +162,6 @@ class AdminAlertService:
             )
             return False
 
-        alert_text = (
-            f"[FreePlay Alert] Component '{component}' failed "
-            f"{state.consecutive_failures} consecutive times.\n"
-            f"Latest error: {sanitized}"
-        )
-
         try:
             msg_id = await self._telegram_channel.send_admin_text(alert_text)
         except Exception as exc:  # noqa: BLE001 - admin alert faults must never crash caller
@@ -139,7 +174,7 @@ class AdminAlertService:
                 details={
                     "component": component,
                     "consecutive_failures": state.consecutive_failures,
-                    "latest_error": sanitized,
+                    "latest_error": summary_detail,
                     "delivery_error": delivery_error,
                 },
             )
@@ -161,7 +196,7 @@ class AdminAlertService:
                 "component": component,
                 "consecutive_failures": state.consecutive_failures,
                 "message_id": msg_id,
-                "error": sanitized,
+                "error": summary_detail,
             },
         )
         return True

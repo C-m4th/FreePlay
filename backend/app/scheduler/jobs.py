@@ -121,6 +121,18 @@ async def run_ingestion_job(
 
     await _notify_ingestion_alerts(admin_alerts, report, actor=actor)
 
+    if report.reconcile_aborted and report.reconcile_abort_reason and admin_alerts is not None:
+        send_alert = getattr(admin_alerts, "send_alert", None)
+        if callable(send_alert):
+            try:
+                await send_alert(
+                    "reconcile:circuit_breaker",
+                    report.reconcile_abort_reason,
+                    actor=actor,
+                )
+            except Exception:
+                logger.exception("Failed to send reconciliation circuit-breaker admin alert.")
+
     logger.info(
         "Ingestion job completed: fetched=%d inserted=%d updated=%d unchanged=%d failed=%s",
         report.total_fetched,

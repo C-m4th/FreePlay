@@ -70,8 +70,31 @@ class NormalizedGame(BaseModel):
     status: str = "active"
 
 
+class SnapshotEntry(BaseModel):
+    """Lightweight representation of one active giveaway in a full official API poll."""
+
+    source_id: str = ""
+    slug: str | None = None
+    item_type: str | None = None
+    end_date: datetime | None = None
+    title: str | None = None
+
+
+class SourceActiveSnapshot(BaseModel):
+    """Complete active-offer snapshot captured from one successful official API poll."""
+
+    source: str
+    active_count: int = 0
+    active_ids: set[str] = Field(default_factory=set)
+    active_slugs: set[str] = Field(default_factory=set)
+    entries_by_id: dict[str, SnapshotEntry] = Field(default_factory=dict)
+    entries_by_slug: dict[str, SnapshotEntry] = Field(default_factory=dict)
+
+
 class Source(ABC):
     """Abstract contract implemented by every official FreePlay giveaway source."""
+
+    last_active_snapshot: SourceActiveSnapshot | None = None
 
     @property
     @abstractmethod

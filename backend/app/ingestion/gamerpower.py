@@ -6,7 +6,15 @@ from typing import Any
 import httpx
 
 from app.core.config import Settings
-from app.ingestion.base import RawGameItem, Source, SourceFetchError, open_http_client
+from app.ingestion.base import (
+    RawGameItem,
+    SnapshotEntry,
+    Source,
+    SourceActiveSnapshot,
+    SourceFetchError,
+    open_http_client,
+)
+from app.ingestion.normalizer import extract_gamerpower_slug, parse_end_date
 
 logger = logging.getLogger("freeplay.ingestion.gamerpower")
 
@@ -46,9 +54,10 @@ class GamerPowerSource(Source):
         return "gamerpower"
 
     async def fetch(self, client: httpx.AsyncClient | None = None) -> list[RawGameItem]:
-        """Fetch active PC game giveaways from GamerPower /giveaways."""
+        """Fetch active PC giveaways from GamerPower /giveaways?platform=pc and capture snapshot."""
+        self.last_active_snapshot = None
         endpoint = f"{self._base_url}/giveaways"
-        params = {"platform": "pc", "type": "game"}
+        params = {"platform": "pc"}
 
         try:
             async with open_http_client(self._settings, client) as active_client:
@@ -59,7 +68,8 @@ class GamerPowerSource(Source):
             raise SourceFetchError(self.name, f"Network error: {exc}", retryable=True) from exc
 
         if response.status_code == 201:
-            logger.info("GamerPower returned 201 (no active PC game giveaways).")
+            logger.info("GamerPower returned 201 (no active PC giveaways).")
+            self.last_active_snapshot = SourceActiveSnapshot(source=self.name, active_count=0)
             return []
 
         if not (200 <= response.status_code < 300):
@@ -80,6 +90,7 @@ class GamerPowerSource(Source):
             ) from exc
 
         if isinstance(payload, dict) and payload.get("status") == 0:
+            self.last_active_snapshot = SourceActiveSnapshot(source=self.name, active_count=0)
             return []
 
         if not isinstance(payload, list):
@@ -89,12 +100,69 @@ class GamerPowerSource(Source):
                 retryable=False,
             )
 
+        snapshot = self._build_snapshot(payload)
+        self.last_active_snapshot = snapshot
+
         items: list[RawGameItem] = []
         for entry in payload:
             parsed = self._parse_entry(entry)
             if parsed is not None:
                 items.append(parsed)
         return items
+
+    def _build_snapshot(self, payload: list[Any]) -> SourceActiveSnapshot:
+        """Capture every active PC entry (Game, DLC, Early Access, Beta, Loot, Other)."""
+        active_ids: set[str] = set()
+        active_slugs: set[str] = set()
+        entries_by_id: dict[str, SnapshotEntry] = {}
+        entries_by_slug: dict[str, SnapshotEntry] = {}
+        active_count = 0
+
+        for entry in payload:
+            if not isinstance(entry, dict):
+                continue
+            status_raw = _as_non_empty_str(entry.get("status"))
+            if status_raw and status_raw.lower() != "active":
+                continue
+
+            title = _as_non_empty_str(entry.get("title"))
+            raw_id = entry.get("id")
+            source_id = str(raw_id).strip() if raw_id is not None and str(raw_id).strip() else ""
+            slugs = []
+            for key in ("open_giveaway_url", "gamerpower_url"):
+                slug = extract_gamerpower_slug(_as_non_empty_str(entry.get(key)))
+                if slug and slug not in slugs:
+                    slugs.append(slug)
+
+            if not source_id and not slugs:
+                continue
+
+            active_count += 1
+            end_raw = entry.get("end_date")
+            if end_raw is None:
+                end_raw = entry.get("expiration_date")
+            snapshot_entry = SnapshotEntry(
+                source_id=source_id,
+                slug=slugs[0] if slugs else None,
+                item_type=_as_non_empty_str(entry.get("type")),
+                end_date=parse_end_date(end_raw),
+                title=title,
+            )
+            if source_id:
+                active_ids.add(source_id)
+                entries_by_id.setdefault(source_id, snapshot_entry)
+            for slug in slugs:
+                active_slugs.add(slug)
+                entries_by_slug.setdefault(slug, snapshot_entry)
+
+        return SourceActiveSnapshot(
+            source=self.name,
+            active_count=active_count,
+            active_ids=active_ids,
+            active_slugs=active_slugs,
+            entries_by_id=entries_by_id,
+            entries_by_slug=entries_by_slug,
+        )
 
     def _parse_entry(self, entry: Any) -> RawGameItem | None:
         if not isinstance(entry, dict):

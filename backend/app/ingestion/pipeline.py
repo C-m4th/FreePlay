@@ -1,9 +1,9 @@
 """Ingestion orchestrator polling official sources, normalizing, deduping, and persisting."""
 
 import asyncio
+import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
-import logging
 
 import httpx
 from pydantic import BaseModel, Field
@@ -11,11 +11,18 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.repositories import AuditLogRepository, GameRepository
-from app.ingestion.base import NormalizedGame, Source, SourceFetchError, open_http_client
+from app.ingestion.base import (
+    NormalizedGame,
+    Source,
+    SourceActiveSnapshot,
+    SourceFetchError,
+    open_http_client,
+)
 from app.ingestion.cheapshark import CheapSharkSource
 from app.ingestion.dedup import deduplicate_batch
 from app.ingestion.gamerpower import GamerPowerSource
 from app.ingestion.normalizer import normalize_raw_item
+from app.ingestion.reconciler import reconcile_snapshots
 from app.ingestion.rss import RSSSource
 
 logger = logging.getLogger("freeplay.ingestion.pipeline")
@@ -44,6 +51,10 @@ class IngestionReport(BaseModel):
     unchanged_duplicates: int = 0
     failed_sources: list[str] = Field(default_factory=list)
     new_game_ids: list[int] = Field(default_factory=list)
+    expired_missing: int = 0
+    end_dates_enriched: int = 0
+    reconcile_aborted: bool = False
+    reconcile_abort_reason: str | None = None
 
 
 def build_default_sources(settings: Settings) -> list[Source]:
@@ -91,6 +102,7 @@ class IngestionPipeline:
         source_stats: list[SourceRunStats] = []
         failed_sources: list[str] = []
         all_normalized: list[NormalizedGame] = []
+        snapshots: dict[str, SourceActiveSnapshot] = {}
         total_fetched = 0
 
         for source, result in zip(self._sources, results, strict=True):
@@ -123,6 +135,9 @@ class IngestionPipeline:
                     normalized_for_source.append(normalized)
 
             all_normalized.extend(normalized_for_source)
+            snapshot = getattr(source, "last_active_snapshot", None)
+            if isinstance(snapshot, SourceActiveSnapshot):
+                snapshots[snapshot.source.strip().lower()] = snapshot
             source_stats.append(
                 SourceRunStats(
                     source=source.name,
@@ -149,6 +164,14 @@ class IngestionPipeline:
             else:
                 unchanged_duplicates += 1
 
+        reconcile_report = reconcile_snapshots(
+            session,
+            snapshots,
+            self._settings,
+            now=cutoff,
+            actor=actor,
+        )
+
         finished_at = datetime.now(UTC)
         AuditLogRepository.record(
             session,
@@ -166,6 +189,9 @@ class IngestionPipeline:
                 "updated": updated,
                 "unchanged_duplicates": unchanged_duplicates,
                 "failed_sources": failed_sources,
+                "expired_missing": len(reconcile_report.expired_ids),
+                "end_dates_enriched": len(reconcile_report.enriched_end_dates),
+                "reconcile_aborted": reconcile_report.aborted_by_circuit_breaker,
             },
         )
         session.commit()
@@ -182,4 +208,8 @@ class IngestionPipeline:
             unchanged_duplicates=unchanged_duplicates,
             failed_sources=failed_sources,
             new_game_ids=new_game_ids,
+            expired_missing=len(reconcile_report.expired_ids),
+            end_dates_enriched=len(reconcile_report.enriched_end_dates),
+            reconcile_aborted=reconcile_report.aborted_by_circuit_breaker,
+            reconcile_abort_reason=reconcile_report.abort_reason,
         )

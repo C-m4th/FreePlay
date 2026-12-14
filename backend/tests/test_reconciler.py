@@ -1,0 +1,599 @@
+"""Offline unit and integration tests for complete-list reconciliation and safeguards."""
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx
+import respx
+from sqlalchemy import Engine, select
+from sqlalchemy.orm import Session
+
+from app.broadcast import AdminAlertService
+from app.core.config import Settings
+from app.core.db import create_session_factory
+from app.core.repositories import (
+    EXPIRED_MISSING_EVENT_TYPE,
+    MERGED_DUPLICATE_EVENT_TYPE,
+    MERGED_DUPLICATE_REASON,
+    RECONCILE_ABORTED_EVENT_TYPE,
+    RECONCILE_SKIPPED_EVENT_TYPE,
+    RECONCILE_SNAPSHOT_EVENT_TYPE,
+    AuditLogRepository,
+)
+from app.ingestion.base import SnapshotEntry, SourceActiveSnapshot
+from app.ingestion.gamerpower import GamerPowerSource
+from app.ingestion.pipeline import IngestionPipeline
+from app.ingestion.reconciler import load_latest_source_state, reconcile_snapshots
+from app.models import AuditLog, Game, compute_url_hash
+from app.models.game import utc_now
+from app.scheduler import run_expiry_job, run_ingestion_job
+from tests.ai_fakes import make_game
+
+
+def _gp_snapshot(
+    items: list[tuple[str, str, str, datetime | None]],
+) -> SourceActiveSnapshot:
+    entries_by_id: dict[str, SnapshotEntry] = {}
+    entries_by_slug: dict[str, SnapshotEntry] = {}
+    active_ids: set[str] = set()
+    active_slugs: set[str] = set()
+    for sid, slug, item_type, end_dt in items:
+        entry = SnapshotEntry(
+            source_id=sid,
+            slug=slug,
+            item_type=item_type,
+            end_date=end_dt,
+            title=slug.replace("-", " ").title(),
+        )
+        active_ids.add(sid)
+        active_slugs.add(slug)
+        entries_by_id[sid] = entry
+        entries_by_slug[slug] = entry
+    return SourceActiveSnapshot(
+        source="gamerpower",
+        active_count=len(items),
+        active_ids=active_ids,
+        active_slugs=active_slugs,
+        entries_by_id=entries_by_id,
+        entries_by_slug=entries_by_slug,
+    )
+
+
+def _cs_snapshot(deal_ids: list[str]) -> SourceActiveSnapshot:
+    entries_by_id = {
+        did: SnapshotEntry(source_id=did, title=f"Deal {did}") for did in deal_ids
+    }
+    return SourceActiveSnapshot(
+        source="cheapshark",
+        active_count=len(deal_ids),
+        active_ids=set(deal_ids),
+        entries_by_id=entries_by_id,
+    )
+
+
+async def test_gamerpower_fetches_all_pc_types_for_snapshot_while_ingesting_games_only(
+    test_settings: Settings,
+) -> None:
+    """GamerPowerSource polls ?platform=pc to snapshot Game/DLC/Beta/Loot but ingests Games only."""
+    source = GamerPowerSource(test_settings)
+    payload = [
+        {
+            "id": 3874,
+            "title": "Zi (Epic Games) Giveaway",
+            "open_giveaway_url": "https://www.gamerpower.com/open/zi-epic-games-giveaway",
+            "gamerpower_url": "https://www.gamerpower.com/zi-epic-games-giveaway",
+            "platforms": "PC, Epic Games Store",
+            "type": "Game",
+            "status": "Active",
+            "end_date": "2027-01-10 23:59:00",
+        },
+        {
+            "id": 4001,
+            "title": "World of Tanks Holiday Ops Bonus Code Giveaway",
+            "open_giveaway_url": "https://www.gamerpower.com/open/world-of-tanks-holiday-ops",
+            "gamerpower_url": "https://www.gamerpower.com/world-of-tanks-holiday-ops-bonus-code-giveaway",
+            "platforms": "PC",
+            "type": "DLC",
+            "status": "Active",
+            "end_date": "2027-01-11 23:59:00",
+        },
+        {
+            "id": 4002,
+            "title": "Closed Beta Key",
+            "open_giveaway_url": "https://www.gamerpower.com/open/beta-key-test",
+            "platforms": "PC, Steam",
+            "type": "Beta",
+            "status": "Active",
+            "end_date": "N/A",
+        },
+        {
+            "id": 4003,
+            "title": "Starter Loot Pack",
+            "open_giveaway_url": "https://www.gamerpower.com/open/loot-pack-test",
+            "platforms": "PC",
+            "type": "Loot",
+            "status": "Active",
+        },
+        {
+            "id": 4004,
+            "title": "Expired Item In List",
+            "open_giveaway_url": "https://www.gamerpower.com/open/already-done",
+            "platforms": "PC",
+            "type": "Game",
+            "status": "Expired",
+        },
+    ]
+
+    with respx.mock(assert_all_called=True) as mock_http:
+        route = mock_http.get("https://www.gamerpower.com/api/giveaways").mock(
+            return_value=httpx.Response(200, json=payload)
+        )
+        items = await source.fetch()
+
+    assert dict(route.calls[0].request.url.params) == {"platform": "pc"}
+    assert [i.source_id for i in items] == ["3874"]
+
+    snap = source.last_active_snapshot
+    assert snap is not None
+    assert snap.active_count == 4
+    assert snap.active_ids == {"3874", "4001", "4002", "4003"}
+    assert "world-of-tanks-holiday-ops-bonus-code-giveaway" in snap.active_slugs
+    assert "beta-key-test" in snap.active_slugs
+    assert "already-done" not in snap.active_slugs
+    assert snap.entries_by_id["4001"].end_date == datetime(2027, 1, 11, 23, 59, 0, tzinfo=UTC)
+    assert snap.entries_by_id["4002"].end_date is None
+
+
+async def test_reconcile_enriches_end_dates_on_rss_dlc_rows_and_respects_existing_end_dates(
+    test_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """Matched RSS DLC rows fill NULL end_date from snapshot (never overwrite existing/N/A) and expire on time."""
+    factory = create_session_factory(db_engine)
+    now = utc_now().replace(microsecond=0)
+    existing_end = (now + timedelta(days=20)).replace(hour=23, minute=59, second=0)
+
+    dlc_specs = [
+        (20, "World of Warships: Holiday Pack Giveaway", "world-of-warships-holiday-pack-giveaway", now + timedelta(days=10)),
+        (21, "3on3 FreeStyle: 10th Anniversary Memory Pack Steam Giveaway", "3on3-freestyle-10th-anniversary-memory-pack-steam-giveaway", now + timedelta(days=12)),
+        (22, "Edge of Memories - Legacy Costume Pack Steam Giveaway", "edge-of-memories-legacy-costume-pack-steam-giveaway", now + timedelta(minutes=30)),
+        (24, "The Sims 4: Free Maker Packs", "the-sims-4-free-maker-packs", now + timedelta(days=5)),
+        (35, "World of Tanks Holiday Ops Bonus Code Giveaway", "world-of-tanks-holiday-ops-bonus-code-giveaway", now + timedelta(days=15)),
+    ]
+
+    with factory() as session:
+        for gid, title, slug, _end in dlc_specs:
+            make_game(
+                session,
+                id=gid,
+                title=title,
+                normalized_title=slug.replace("-", " "),
+                store="pc",
+                source="rss",
+                source_id=f"http://www.gamerpower.com/{slug}",
+                source_attribution="GamerPower (https://www.gamerpower.com)",
+                claim_url=f"https://www.gamerpower.com/{slug}",
+                end_date=None,
+            )
+        # Game with existing end_date must NOT be overwritten; N/A end_date must stay None.
+        make_game(
+            session,
+            id=28,
+            title="Skull and Bones Deluxe Edition",
+            normalized_title="skull and bones deluxe edition",
+            store="epic",
+            source="gamerpower",
+            source_id="3879",
+            claim_url="https://www.gamerpower.com/open/skull-and-bones-deluxe-edition",
+            end_date=existing_end,
+        )
+        make_game(
+            session,
+            id=15,
+            title="Dwarven Realms",
+            normalized_title="dwarven realms",
+            store="steam",
+            source="gamerpower",
+            source_id="3716",
+            claim_url="https://www.gamerpower.com/open/dwarven-realms",
+            end_date=None,
+        )
+
+        snap = _gp_snapshot(
+            [
+                *[
+                    (str(4100 + idx), slug, "DLC", end_dt.replace(microsecond=0))
+                    for idx, (_gid, _title, slug, end_dt) in enumerate(dlc_specs)
+                ],
+                ("3879", "skull-and-bones-deluxe-edition", "Game", existing_end + timedelta(days=5)),
+                ("3716", "dwarven-realms", "Game", None),
+            ]
+        )
+        rep = reconcile_snapshots(session, {"gamerpower": snap}, test_settings, now=now)
+        session.commit()
+
+    assert rep.expired_ids == []
+    assert {e.game_id for e in rep.enriched_end_dates} == {20, 21, 22, 24, 35}
+
+    with factory() as session:
+        for gid, _title, _slug, expected_end in dlc_specs:
+            row = session.get(Game, gid)
+            assert row is not None and row.status == "active"
+            assert row.end_date == expected_end.replace(microsecond=0)
+        assert session.get(Game, 28).end_date == existing_end
+        assert session.get(Game, 15).end_date is None
+
+    # Existing expiry job now expires row 22 once clock moves past its enriched end_date!
+    expiry_rep = await run_expiry_job(factory, now=now + timedelta(hours=1))
+    assert expiry_rep.expired_game_ids == [22]
+
+
+def test_two_miss_scheduler_rule_resets_on_reappearance_and_expires_after_two_misses(
+    test_settings: Settings,
+    db_session: Session,
+) -> None:
+    """Missing rows require 2 consecutive misses to expire; returning on poll 2 resets counter."""
+    now = utc_now().replace(microsecond=0)
+    gp_stays = make_game(
+        db_session,
+        title="Stays Active",
+        normalized_title="stays active",
+        source="gamerpower",
+        source_id="gp-stay",
+        claim_url="https://www.gamerpower.com/open/stays-active",
+        end_date=None,
+    )
+    gp_blip = make_game(
+        db_session,
+        title="Temporary Blip",
+        normalized_title="temporary blip",
+        source="gamerpower",
+        source_id="gp-blip",
+        claim_url="https://www.gamerpower.com/open/temporary-blip",
+        end_date=None,
+    )
+    rss_dead = make_game(
+        db_session,
+        title="Dying Light - Hellraid",
+        normalized_title="dying light hellraid",
+        store="epic",
+        source="rss",
+        source_id="http://www.gamerpower.com/dying-light-hellraid",
+        claim_url="https://www.gamerpower.com/dying-light-hellraid",
+        end_date=None,
+    )
+    cs_dead = make_game(
+        db_session,
+        title="Dying Light Beast CS",
+        normalized_title="dying light beast cs",
+        store="epic",
+        source="cheapshark",
+        source_id="cs-beast",
+        source_attribution="CheapShark (https://www.cheapshark.com)",
+        claim_url="https://www.cheapshark.com/redirect?dealID=cs-beast",
+        end_date=None,
+    )
+    cs_alive = make_game(
+        db_session,
+        title="Alive CS Deal",
+        normalized_title="alive cs deal",
+        store="epic",
+        source="cheapshark",
+        source_id="cs-alive",
+        source_attribution="CheapShark (https://www.cheapshark.com)",
+        claim_url="https://www.cheapshark.com/redirect?dealID=cs-alive",
+        end_date=None,
+    )
+
+    # Poll 1: gp_blip, rss_dead, cs_dead absent -> miss_count=1, ALL remain active!
+    r1 = reconcile_snapshots(
+        db_session,
+        {
+            "gamerpower": _gp_snapshot([("gp-stay", "stays-active", "Game", None)]),
+            "cheapshark": _cs_snapshot(["cs-alive"]),
+        },
+        test_settings,
+        now=now,
+    )
+    db_session.commit()
+    assert r1.expired_ids == []
+    assert r1.pending_miss_counts[gp_blip.id] == 1
+    assert r1.pending_miss_counts[rss_dead.id] == 1
+    assert r1.pending_miss_counts[cs_dead.id] == 1
+
+    # Poll 2: gp_blip comes back (resets to 0), while rss_dead + cs_dead miss a 2nd time -> expire!
+    r2 = reconcile_snapshots(
+        db_session,
+        {
+            "gamerpower": _gp_snapshot(
+                [
+                    ("gp-stay", "stays-active", "Game", None),
+                    ("gp-blip", "temporary-blip", "Game", None),
+                ]
+            ),
+            "cheapshark": _cs_snapshot(["cs-alive"]),
+        },
+        test_settings,
+        now=now + timedelta(minutes=30),
+    )
+    db_session.commit()
+    assert set(r2.expired_ids) == {rss_dead.id, cs_dead.id}
+    assert db_session.get(Game, gp_stays.id).status == "active"
+    assert db_session.get(Game, gp_blip.id).status == "active"
+    assert db_session.get(Game, cs_alive.id).status == "active"
+    assert db_session.get(Game, rss_dead.id).status == "expired"
+    assert db_session.get(Game, cs_dead.id).status == "expired"
+
+    gp_state = load_latest_source_state(db_session, "gamerpower")
+    assert gp_state is not None and gp_blip.id not in gp_state.miss_counts
+
+    audits = AuditLogRepository.list_operational(db_session, event_type=EXPIRED_MISSING_EVENT_TYPE)
+    assert len(audits) == 2
+    assert all(AuditLogRepository.is_reconcile_event(a.event_type) is False for a in audits)
+
+
+async def test_outage_empty_and_anomalous_drop_expire_nothing(
+    test_settings: Settings,
+    db_session: Session,
+) -> None:
+    """API failure, HTTP 201 empty list, or <50% sudden drop never expire active giveaways."""
+    now = utc_now().replace(microsecond=0)
+    games = [
+        make_game(
+            db_session,
+            title=f"Baseline Game {i}",
+            normalized_title=f"baseline game {i}",
+            source="gamerpower",
+            source_id=f"gp-{i}",
+            claim_url=f"https://www.gamerpower.com/open/baseline-{i}",
+            end_date=None,
+        )
+        for i in range(1, 11)
+    ]
+
+    # Establish prior snapshot with active_count=10.
+    reconcile_snapshots(
+        db_session,
+        {"gamerpower": _gp_snapshot([(f"gp-{i}", f"baseline-{i}", "Game", None) for i in range(1, 11)])},
+        test_settings,
+        now=now,
+    )
+    db_session.commit()
+
+    # 1. Empty snapshot (201) -> skipped, 0 expired.
+    rep_empty = reconcile_snapshots(
+        db_session,
+        {"gamerpower": SourceActiveSnapshot(source="gamerpower", active_count=0)},
+        test_settings,
+        now=now + timedelta(minutes=30),
+        miss_threshold=1,
+    )
+    assert rep_empty.skipped_sources == {"gamerpower": "empty_snapshot"}
+    assert rep_empty.expired_ids == []
+
+    # 2. Implausibly small list (2 < 10 * 0.5) -> skipped as anomalous drop.
+    rep_drop = reconcile_snapshots(
+        db_session,
+        {"gamerpower": _gp_snapshot([("gp-1", "baseline-1", "Game", None), ("gp-2", "baseline-2", "Game", None)])},
+        test_settings,
+        now=now + timedelta(minutes=60),
+        miss_threshold=1,
+    )
+    assert "anomalous_drop" in rep_drop.skipped_sources["gamerpower"]
+    assert rep_drop.expired_ids == []
+
+    # 3. Full ingestion poll where GamerPower returns 503 outage -> existing games stay active!
+    pipeline = IngestionPipeline(test_settings)
+    with respx.mock() as mock_http:
+        mock_http.get("https://www.gamerpower.com/api/giveaways").mock(
+            return_value=httpx.Response(503, text="Upstream outage")
+        )
+        mock_http.get("https://www.cheapshark.com/api/1.0/deals").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        mock_http.get("https://www.gamerpower.com/rss/pc").mock(
+            return_value=httpx.Response(200, text="<rss><channel></channel></rss>")
+        )
+        ing_rep = await pipeline.run(db_session, now=now + timedelta(minutes=90))
+
+    assert "gamerpower" in ing_rep.failed_sources
+    assert ing_rep.expired_missing == 0
+    assert all(db_session.get(Game, g.id).status == "active" for g in games)
+    skipped_audits = list(
+        db_session.scalars(
+            select(AuditLog).where(AuditLog.event_type == RECONCILE_SKIPPED_EVENT_TYPE)
+        ).all()
+    )
+    assert len(skipped_audits) >= 2
+
+
+async def test_circuit_breaker_requires_both_30_percent_and_abs_floor_and_alerts_admin(
+    test_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """Circuit-breaker aborts & alerts ONLY when expiries exceed BOTH >30% AND >RECONCILE_MAX_EXPIRE_ABS."""
+    factory = create_session_factory(db_engine)
+    now = utc_now().replace(microsecond=0)
+
+    # Case A: 6 of 15 (40% > 30%, 6 <= 10) -> does NOT abort!
+    with factory() as session:
+        for i in range(1, 16):
+            make_game(
+                session,
+                title=f"Small Pool {i}",
+                normalized_title=f"small pool {i}",
+                source="gamerpower",
+                source_id=f"sp-{i}",
+                claim_url=f"https://www.gamerpower.com/open/sp-{i}",
+                end_date=None,
+            )
+        snap_9 = _gp_snapshot([(f"sp-{i}", f"sp-{i}", "Game", None) for i in range(1, 10)])
+        rep_small = reconcile_snapshots(
+            session,
+            {"gamerpower": snap_9},
+            test_settings,
+            now=now,
+            miss_threshold=1,
+        )
+        session.commit()
+        assert rep_small.aborted_by_circuit_breaker is False
+        assert len(rep_small.expired_ids) == 6
+
+    # Case B: 12 of 30 active rows (40% > 30% AND 12 > 10) during run_ingestion_job -> ABORTS + admin alert!
+    settings_cb = test_settings.model_copy(
+        update={
+            "enable_telegram": True,
+            "telegram_admin_chat_id": "999000",
+            "admin_alert_cooldown_seconds": 900.0,
+            "reconcile_miss_threshold": 1,
+            "reconcile_min_ratio": 0.1,
+            "reconcile_max_expire_ratio": 0.30,
+            "reconcile_max_expire_abs": 10,
+        }
+    )
+
+    class _FakeTG:
+        def __init__(self) -> None:
+            self.messages: list[str] = []
+
+        async def send_admin_text(self, text: str) -> str:
+            self.messages.append(text)
+            return f"msg-{len(self.messages)}"
+
+    clock_sec = [1000.0]
+    fake_tg = _FakeTG()
+    alerts = AdminAlertService(
+        settings_cb,
+        telegram_channel=fake_tg,
+        session_factory=factory,
+        monotonic_clock=lambda: clock_sec[0],
+    )
+
+    with factory() as session:
+        # Remove previous small pool so total active = 30 cleanly.
+        for g in session.scalars(select(Game)).all():
+            session.delete(g)
+        session.commit()
+        for i in range(1, 31):
+            make_game(
+                session,
+                title=f"Large Pool {i}",
+                normalized_title=f"large pool {i}",
+                source="gamerpower",
+                source_id=f"lp-{i}",
+                claim_url=f"https://www.gamerpower.com/open/lp-{i}",
+                end_date=None,
+            )
+
+    gp_payload_18 = [
+        {
+            "id": f"lp-{i}",
+            "title": f"Large Pool {i}",
+            "open_giveaway_url": f"https://www.gamerpower.com/open/lp-{i}",
+            "platforms": "PC",
+            "type": "Game",
+            "status": "Active",
+        }
+        for i in range(1, 19)
+    ]
+    with respx.mock() as mock_http:
+        mock_http.get("https://www.gamerpower.com/api/giveaways").mock(
+            return_value=httpx.Response(200, json=gp_payload_18)
+        )
+        mock_http.get("https://www.cheapshark.com/api/1.0/deals").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        mock_http.get("https://www.gamerpower.com/rss/pc").mock(
+            return_value=httpx.Response(200, text="<rss><channel></channel></rss>")
+        )
+        rep_job_1 = await run_ingestion_job(factory, settings_cb, admin_alerts=alerts)
+        clock_sec[0] += 60.0
+        rep_job_2 = await run_ingestion_job(factory, settings_cb, admin_alerts=alerts)
+
+    assert rep_job_1.reconcile_aborted is True
+    assert rep_job_2.reconcile_aborted is True
+    assert rep_job_1.expired_missing == 0
+    assert len(fake_tg.messages) == 1  # Cooldown suppresses second alert within 900s!
+    assert "reconcile:circuit_breaker" in fake_tg.messages[0]
+
+    with factory() as session:
+        assert session.query(Game).filter_by(status="active").count() == 30
+        abort_audits = list(
+            session.scalars(
+                select(AuditLog).where(AuditLog.event_type == RECONCILE_ABORTED_EVENT_TYPE)
+            ).all()
+        )
+        assert len(abort_audits) == 2
+
+
+def test_merged_duplicates_excluded_and_operational_audit_helper_filters_reconcile_rows(
+    test_settings: Settings,
+    db_session: Session,
+) -> None:
+    """Merged duplicates stay excluded; AuditLogRepository.list_operational excludes reconcile.* rows."""
+    now = utc_now().replace(microsecond=0)
+    canon = make_game(
+        db_session,
+        id=1,
+        title="Die Young",
+        normalized_title="die young",
+        source="gamerpower",
+        source_id="1294",
+        claim_url="https://www.gamerpower.com/open/die-young",
+        end_date=None,
+    )
+    merged_dup = Game(
+        id=19,
+        title="Die Young RSS Dup",
+        normalized_title="die young",
+        store="indiegala",
+        source="rss",
+        source_id="http://www.gamerpower.com/die-young",
+        claim_url="https://www.gamerpower.com/die-young",
+        claim_url_hash=compute_url_hash("https://www.gamerpower.com/die-young"),
+        status="active",  # Even if queried directly, AuditLog excludes id=19 from evaluation.
+    )
+    db_session.add(merged_dup)
+    db_session.flush()
+    db_session.add(
+        AuditLog(
+            event_type=MERGED_DUPLICATE_EVENT_TYPE,
+            actor="scripts/dedup_existing.py",
+            message="Merged dup",
+            details={"duplicate_id": 19, "merged_into": canon.id, "reason": MERGED_DUPLICATE_REASON},
+        )
+    )
+    db_session.commit()
+
+    rep = reconcile_snapshots(
+        db_session,
+        {"gamerpower": _gp_snapshot([("9999", "other-active", "Game", None)])},
+        test_settings,
+        now=now,
+        miss_threshold=1,
+    )
+    db_session.commit()
+
+    assert rep.merged_duplicates_excluded == [19]
+    assert rep.total_active_evaluated == 1
+    assert rep.expired_ids == [canon.id]
+    assert 19 not in rep.expired_ids
+
+    all_audits = AuditLogRepository.list_recent(db_session, limit=50)
+    op_audits = AuditLogRepository.list_operational(db_session, limit=50)
+    assert any(a.event_type == RECONCILE_SNAPSHOT_EVENT_TYPE for a in all_audits)
+    assert all(not a.event_type.startswith("reconcile.") for a in op_audits)
+    assert any(a.event_type == EXPIRED_MISSING_EVENT_TYPE for a in op_audits)
+
+
+def test_env_example_matches_all_settings_fields() -> None:
+    """Every Settings field (including Step 8h reconcile settings) exists in backend/.env.example."""
+    env_example = Path(__file__).resolve().parent.parent / ".env.example"
+    lines = env_example.read_text(encoding="utf-8").splitlines()
+    keys = {
+        line.split("=", 1)[0].strip()
+        for line in lines
+        if line.strip() and not line.strip().startswith("#") and "=" in line
+    }
+    expected = {name.upper() for name in Settings.model_fields}
+    assert expected == keys

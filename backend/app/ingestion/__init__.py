@@ -2,9 +2,20 @@
 
 from typing import Any
 
-from app.ingestion.base import NormalizedGame, RawGameItem, Source, SourceFetchError
+from app.ingestion.base import (
+    NormalizedGame,
+    RawGameItem,
+    SnapshotEntry,
+    Source,
+    SourceActiveSnapshot,
+    SourceFetchError,
+)
 from app.ingestion.cheapshark import CheapSharkSource
-from app.ingestion.dedup import SOURCE_PRIORITY, deduplicate_batch, merge_normalized_games
+from app.ingestion.dedup import (
+    SOURCE_PRIORITY,
+    deduplicate_batch,
+    merge_normalized_games,
+)
 from app.ingestion.gamerpower import GamerPowerSource
 from app.ingestion.normalizer import (
     canonicalize_store_filter,
@@ -27,17 +38,34 @@ _PIPELINE_EXPORTS = frozenset(
         "build_default_sources",
     }
 )
+_RECONCILER_EXPORTS = frozenset(
+    {
+        "RECONCILE_SOURCES",
+        "ReconcileCandidate",
+        "ReconcileReport",
+        "StoredReconcileState",
+        "load_confirmed_game_ids",
+        "load_latest_source_state",
+        "reconcile_snapshots",
+    }
+)
 
 
 def __getattr__(name: str) -> Any:
-    """Lazily resolve pipeline exports to avoid circular imports with repositories."""
+    """Lazily resolve pipeline/reconciler exports to avoid circular imports with repositories."""
     if name in _PIPELINE_EXPORTS:
         from app.ingestion import pipeline
 
         return getattr(pipeline, name)
+    if name in _RECONCILER_EXPORTS:
+        from app.ingestion import reconciler
+
+        return getattr(reconciler, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
+    "RECONCILE_SOURCES",
+    "SOURCE_PRIORITY",
     "CheapSharkSource",
     "GamerPowerSource",
     "IngestionPipeline",
@@ -45,14 +73,20 @@ __all__ = [
     "NormalizedGame",
     "RSSSource",
     "RawGameItem",
-    "SOURCE_PRIORITY",
+    "ReconcileCandidate",
+    "ReconcileReport",
+    "SnapshotEntry",
     "Source",
+    "SourceActiveSnapshot",
     "SourceFetchError",
     "SourceRunStats",
+    "StoredReconcileState",
     "build_default_sources",
     "canonicalize_store_filter",
     "clean_display_title",
     "deduplicate_batch",
+    "load_confirmed_game_ids",
+    "load_latest_source_state",
     "merge_normalized_games",
     "normalize_raw_item",
     "normalize_store",
@@ -60,5 +94,6 @@ __all__ = [
     "normalize_url",
     "normalize_worth",
     "parse_end_date",
+    "reconcile_snapshots",
     "strip_html_tags",
 ]

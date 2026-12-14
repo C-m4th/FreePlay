@@ -56,6 +56,10 @@ class Settings(BaseSettings):
     gamerpower_base_url: str = "https://www.gamerpower.com/api"
     cheapshark_base_url: str = "https://www.cheapshark.com/api/1.0"
     rss_feeds: str = "https://www.gamerpower.com/rss/pc"
+    reconcile_miss_threshold: int = Field(default=2, ge=1, le=20)
+    reconcile_min_ratio: float = Field(default=0.5, ge=0.0, le=1.0)
+    reconcile_max_expire_ratio: float = Field(default=0.30, gt=0.0, le=1.0)
+    reconcile_max_expire_abs: int = Field(default=10, ge=1, le=1000)
 
     # Public API rate limiting
     chat_rate_limit_per_minute: int = Field(default=10, ge=1, le=300)

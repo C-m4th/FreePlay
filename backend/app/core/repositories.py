@@ -31,6 +31,11 @@ from app.models.subscriber import Subscriber
 
 MERGED_DUPLICATE_EVENT_TYPE = "dedup.duplicate_merged"
 MERGED_DUPLICATE_REASON = "duplicate_merged"
+RECONCILE_EVENT_PREFIX = "reconcile."
+RECONCILE_SNAPSHOT_EVENT_TYPE = "reconcile.source_snapshot"
+RECONCILE_ABORTED_EVENT_TYPE = "reconcile.aborted"
+RECONCILE_SKIPPED_EVENT_TYPE = "reconcile.skipped_anomalous"
+EXPIRED_MISSING_EVENT_TYPE = "expired.missing_from_source"
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -475,6 +480,11 @@ class AuditLogRepository:
     """Repository for writing and querying system audit events."""
 
     @staticmethod
+    def is_reconcile_event(event_type: str | None) -> bool:
+        """Return True for internal source-reconciliation audit rows."""
+        return bool(event_type and event_type.startswith(RECONCILE_EVENT_PREFIX))
+
+    @staticmethod
     def record(
         session: Session,
         *,
@@ -499,13 +509,32 @@ class AuditLogRepository:
         *,
         limit: int = 50,
         event_type: str | None = None,
+        exclude_reconcile: bool = False,
     ) -> list[AuditLog]:
         """Return recent audit log rows ordered newest-first."""
         stmt = select(AuditLog)
         if event_type:
             stmt = stmt.where(AuditLog.event_type == event_type)
+        if exclude_reconcile:
+            stmt = stmt.where(~AuditLog.event_type.startswith(RECONCILE_EVENT_PREFIX))
         stmt = stmt.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit)
         return list(session.scalars(stmt).all())
+
+    @classmethod
+    def list_operational(
+        cls,
+        session: Session,
+        *,
+        limit: int = 50,
+        event_type: str | None = None,
+    ) -> list[AuditLog]:
+        """Return recent operational audit rows excluding internal 'reconcile.*' entries."""
+        return cls.list_recent(
+            session,
+            limit=limit,
+            event_type=event_type,
+            exclude_reconcile=True,
+        )
 
 
 class SubscriberRepository:
