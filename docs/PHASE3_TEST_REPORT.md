@@ -1,20 +1,20 @@
 # Phase 3 Verification & Test Report — Telegram, Discord & Broadcast Dispatcher
 
-**Report Date:** 2026-12-13  
-**Scope:** Phase 3 messaging channels (`backend/app/channels/`), multi-channel broadcast & admin alerts (`backend/app/broadcast/`), scheduler & lifespan wiring (`backend/app/scheduler/`, `backend/app/main.py`), health & admin API (`backend/app/api/health.py`, `backend/app/api/admin.py`), live-test remediation (Steps 8c–8g), clean-machine verification, date-dependence audit, and security/compliance scans.  
-**Repository Baseline:** `main` (`e7bcf94` — pre-report code & test baseline; `352` automated offline tests across `29` test files).
+**Report Date:** 2026-12-14  
+**Scope:** Phase 3 messaging channels (`backend/app/channels/`), multi-channel broadcast & admin alerts (`backend/app/broadcast/`), scheduler & lifespan wiring (`backend/app/scheduler/`, `backend/app/main.py`), health & admin API (`backend/app/api/health.py`, `backend/app/api/admin.py`), live-test remediation (Steps 8c–8h), clean-machine verification, date-dependence audit, and security/compliance scans.  
+**Repository Baseline:** `main` (Step 9 baseline `3fbbebd` + Step 8h stale-offer remediation; **`372`** automated offline tests across **`33`** test files).
 
 ---
 
 ## Verdict: **PHASE 3 PASSES**
 
-All Phase 3 implementation modules, live-testing fixes (Steps **8c–8g**), date-dependence elimination (`2026-12-23` and `2027-01-15`), clean-machine installation checks, and security/forbidden-technology scans pass without error:
+All Phase 3 implementation modules, live-testing fixes (Steps **8c–8h**), date-dependence elimination (`2026-12-23` and `2027-01-15`), clean-machine installation checks, and security/forbidden-technology scans pass without error:
 
-- **Clean-Machine Check (`Python 3.13.17`):** Brand-new venv built from `backend/requirements.txt -c backend/requirements.lock` passes `pip check` (`No broken requirements found.`) and all **`352 passed` (`0` failed, `0` skipped)** in `20.39s` *without* installing `requirements-dev.txt`. Installing `backend/requirements-dev.txt` (`ruff==0.17.6`, `pytest-cov==7.1.0`, `freezegun==1.5.5`) passes `pip check` and all **`352 passed` in `23.72s`** at **`89.2%`** overall `app/` coverage.
-- **Static Quality (`ruff`):** **0 errors** across all Phase 3 modules, Phase 3 test files, Step 9 modified test files, and Phase 3 operational scripts (`13` pre-existing Phase 0–2 notices remain in untouched earlier files).
-- **Date-Dependence Audit:** All **`352/352`** tests pass identically at current date (`26.82s`), frozen **`2026-12-23T12:00:00Z`** (`26.32s` clean venv / `26.97s` project venv), and frozen **`2027-01-15T12:00:00Z`** (`27.03s` clean venv / `25.99s` project venv).
-- **Security & Compliance Scans:** **0** real secrets in git history or working tree, **0** tracked `.env`/`*.db`/`backups/` files, **0** forbidden scraping or unofficial-WhatsApp imports/packages, and **54/54 (`100%`)** `.env.example` parity with `Settings`.
-- **Live Verification:** Ordered PowerShell live tests passed for Telegram alerts, DM commands/Q&A, Discord guild slash commands, Rich Embed list rendering, duplicate repair (`2 -> 0` duplicate groups, re-ingestion `inserted=0`), and idempotent re-runs (`sent=0`).
+- **Full Suite & Refreshed Coverage (`Python 3.13.17` post-Step 8h):** All **`372 passed` (`0` failed, `0` skipped)** across **`33`** test files in `38.46s` (`41.92s` with `--cov`), achieving **`89.6%`** overall `app/` coverage (`5,156` statements across `61` modules; `app/ai` `92.7%`, `app/channels` `86.3%`, `app/broadcast` `92.9%`, `app/ingestion` `88.6%`, `app/api` `96.7%`). *(Baseline Step 9 clean-machine venv built strictly from `backend/requirements.txt -c backend/requirements.lock` also verified `pip check` clean and `352/352` pure-runtime execution without `requirements-dev.txt`.)*
+- **Static Quality (`ruff`):** **0 errors** across all Phase 3 & Step 8h modules, test files, and operational scripts (`13` pre-existing Phase 0–2 notices remain in untouched earlier files).
+- **Date-Dependence Audit:** All **`372/372`** tests pass identically at current wall clock (`38.46s`), frozen **`2026-12-23T12:00:00Z`** (`38.10s`), and frozen **`2027-01-15T12:00:00Z`** (`33.93s`).
+- **Security & Compliance Scans:** **0** real secrets in git history or working tree, **0** tracked `.env`/`*.db`/`backups/` files, **0** forbidden scraping or unofficial-WhatsApp imports/packages, and **58/58 (`100%`)** `.env.example` parity with `Settings`.
+- **Live Verification:** Ordered PowerShell live tests passed for Telegram alerts, DM commands/Q&A, Discord guild slash commands, Rich Embed list rendering, duplicate repair (`2 -> 0` duplicate groups, re-ingestion `inserted=0`), stale-offer remediation via `scripts/expire_stale.py --apply` (`6` of `29` active rows expired `-> 0` stale, `5` DLC `end_date`s enriched, re-ingestion `inserted=0`), and idempotent re-runs (`sent=0`).
 
 ---
 
@@ -31,16 +31,16 @@ Verified in a temporary clean virtual environment (`%TEMP%\freeplay-clean-p3`) c
 | **Phase 3 lint (`ruff`)** | `ruff check` on Phase 3 `app/`, tests & scripts | **0 errors** | Repo-wide total is `13` pre-existing Phase 0–2 notices (`security.py`, `ingestion/`, early tests, `eval_ai.py`). |
 | **Coverage run (`pytest-cov`)** | `pytest -q --cov=app --cov-report=term-missing` | **PASS (`352 passed` in `23.72s`)** | Captured per-package metrics below; temporary venv deleted afterward (`TEMP_VENV_EXISTS=False`). |
 
-### Per-Package Coverage Breakdown (`pytest --cov=app`, `352 passed`)
+### Per-Package Coverage Breakdown (`pytest --cov=app`, `372 passed` post-Step 8h)
 
 | Package | Modules | Statements | Missed | Coverage | Notes |
 | --- | ---: | ---: | ---: | ---: | --- |
 | **`app/ai`** | 12 | 1044 | 76 | **92.7%** | Client RPM/cooldown, summarizer date guardrail, grounded Q&A, catalog intent, guardrails, fallbacks. |
 | **`app/channels`** | 6 | 1294 | 177 | **86.3%** | `Channel` ABC, `ChannelManager`, Telegram & Discord formatting + handlers (live gateway loops unmocked). |
-| **`app/broadcast`** | 4 | 321 | 25 | **92.2%** | `BroadcastDispatcher`, `broadcast_now()`, `AdminAlertService` threshold & cooldown. |
-| **`app/ingestion`** | 9 | 870 | 117 | **86.6%** | Official sources, normalizer, cross-source dedup (`app/ingestion/__main__.py` CLI entrypoint unexercised by unit tests). |
+| **`app/broadcast`** | 4 | 324 | 23 | **92.9%** | `BroadcastDispatcher` (with `VisibilityContext` pre-broadcast guard), `broadcast_now()`, `AdminAlertService`. |
+| **`app/ingestion`** | 10 | 1174 | 134 | **88.6%** | Official sources, `?platform=pc` complete snapshot capture, `reconciler.py`, RSS confirmation rule, normalizer, cross-source dedup (`app/ingestion/__main__.py` unexercised by unit tests). |
 | **`app/api`** | 5 | 90 | 3 | **96.7%** | `health.py` (100%), `admin.py` (100%), `games.py` (100%), `chat.py` (90%). |
-| **Entire `app/` Total** | **59** | **4677** | **505** | **89.2%** | Includes `core/`, `models/`, `schemas/`, `scheduler/`, and `main.py`. |
+| **Entire `app/` Total** | **61** | **5156** | **535** | **89.6%** | Includes `core/` (`visibility.py` 88%), `models/`, `schemas/`, `scheduler/`, and `main.py` (100%). |
 
 ---
 
@@ -62,13 +62,13 @@ Verified in a temporary clean virtual environment (`%TEMP%\freeplay-clean-p3`) c
 | `backend/tests/test_games_api.py`, `test_ai_guardrails.py`, `test_telegram_*.py`, `test_discord_*.py` | Replaced hard-coded `datetime(2026, 12, ...)` fixture anchors with `utc_now()`-relative timestamps. |
 | `scripts/eval_ai.py` | Added `default_g1_end_date()` so benchmark fixture `G1` stays 5 days in the future on any run date. |
 
-### Post-Fix Future-Date Proof
+### Post-Fix Future-Date Proof (Refreshed Post-Step 8h)
 
-| Clock Mode | Environment (`FREEPLAY_FREEZE_UTC`) | Result (Project Venv) | Result (Clean Venv) |
+| Clock Mode | Environment (`FREEPLAY_FREEZE_UTC`) | Result (Post-Step 8h) | Clean-Machine Step 9 Baseline |
 | --- | --- | --- | --- |
-| Current wall clock | *(unset)* | **352 passed** (`26.82s`) | **352 passed** (`20.39s` pure runtime; `23.72s` +cov) |
-| Target ICT Expo deadline | `2026-12-23T12:00:00Z` | **352 passed** (`26.97s`) | **352 passed** (`26.32s`) |
-| Post-New-Year future date | `2027-01-15T12:00:00Z` | **352 passed** (`25.99s`) | **352 passed** (`27.03s`) |
+| Current wall clock | *(unset)* | **372 passed** (`38.46s`; `41.92s` +cov) | **352 passed** (`20.39s` pure runtime; `23.72s` +cov) |
+| Target ICT Expo deadline | `2026-12-23T12:00:00Z` | **372 passed** (`38.10s`) | **352 passed** (`26.32s`) |
+| Post-New-Year future date | `2027-01-15T12:00:00Z` | **372 passed** (`33.93s`) | **352 passed** (`27.03s`) |
 
 Inside the active session fixture, `utc_now().strftime("%Y-%m-%d")` was independently verified to return `"2027-01-15"` (`INSIDE_FIXTURE_UTC= 2027-01-15`).
 
@@ -83,7 +83,7 @@ Inside the active session fixture, `utc_now().strftime("%Y-%m-%d")` was independ
 2. **(b) Forbidden-Technology Scan:**
    - `git grep -iEn '(baileys|whiskeysockets|puppeteer|playwright|selenium|beautifulsoup|bs4|cheerio|scrapy|reddit)'` across `backend/app/`, `backend/tests/`, `scripts/`, and `backend/requirements*.txt` returned **0 matches** (`exit=1`). The only repository occurrences are policy-prohibition documentation lines in `AGENTS.md`, `README.md`, `docs/AGENT_RULES.md`, `docs/SRS.md`, `docs/PROCESS_MODEL.md`, and `docs/PHASE2_TEST_REPORT.md`.
 3. **(c) `.env.example` Completeness & Placeholder Parity:**
-   - Programmatic comparison of `Settings.model_fields` (`54` fields) against `backend/.env.example` keys returned **`MISSING_FROM_ENV_EXAMPLE = []`** and **`EXTRA_IN_ENV_EXAMPLE = []`** (`54/54` exact parity), including all Step 8c–8g settings (`BROADCAST_ENRICH_TIMEOUT_SECONDS`, `TELEGRAM_*`, `DISCORD_*`, `ADMIN_ALERT_*`). All secret fields are blank or placeholders (`CHANGE_ME_TO_A_LONG_RANDOM_HEX_SECRET`).
+   - Programmatic comparison of `Settings.model_fields` (`58` fields, verified by `tests/test_reconciler.py::test_env_example_matches_all_settings_fields`) against `backend/.env.example` keys returned **`58/58` (`100%`) exact parity**, including all Step 8c–8h settings (`BROADCAST_ENRICH_TIMEOUT_SECONDS`, `TELEGRAM_*`, `DISCORD_*`, `ADMIN_ALERT_*`, `RECONCILE_*`). All secret fields are blank or placeholders (`CHANGE_ME_TO_A_LONG_RANDOM_HEX_SECRET`).
 
 ---
 
@@ -97,6 +97,7 @@ Reusing exact requirement IDs from [`docs/SRS.md`](SRS.md):
 | **FR-007** | Title/store/URL/UTC-date normalization, `(itchio)`/`(Stove)` & sentinel `/open/n-a` handling | Implemented | `app/ingestion/normalizer.py` | `tests/test_normalizer.py` |
 | **FR-008** | Cross-source dedup (URL hash, GP slug, store+title, generic bridge, active-first) + `dedup_existing.py` | Implemented | `app/ingestion/dedup.py`, `core/repositories.py`, `scripts/dedup_existing.py` | `tests/test_ingestion_and_dedup.py`, `tests/test_dedup_existing_script.py`, `tests/test_models.py` |
 | **FR-009** | Idempotent re-polling without duplicate inserts or reactivating merged duplicates | Implemented | `app/core/repositories.py`, `app/ingestion/pipeline.py` | `tests/test_ingestion_and_dedup.py`, `tests/test_dedup_existing_script.py` |
+| **FR-010a** | Complete-snapshot stale-offer reconciliation, `end_date` enrichment, RSS confirmation, past-date description hint, shared `VisibilityContext`, & `scripts/expire_stale.py` | Implemented | `app/ingestion/reconciler.py`, `app/core/visibility.py`, `app/ingestion/pipeline.py`, `app/core/repositories.py`, `app/broadcast/dispatcher.py`, `scripts/expire_stale.py` | `tests/test_reconciler.py`, `tests/test_visibility.py`, `tests/test_expire_stale_script.py`, `tests/test_stale_offer_e2e.py` |
 | **FR-011** | Structured Gemini summary + `end_date`-only guardrail + render shield + `resummarize.py` | Implemented | `app/ai/summarizer.py`, `prompts.py`, `channels/formatting.py`, `scripts/resummarize.py` | `tests/test_ai_summarizer.py`, `tests/test_resummarize_script.py`, `tests/test_formatting.py` |
 | **FR-014** | Reuse valid summaries; retry fallbacks post-cooldown; bounded target-only `enrich_game_ids` pre-broadcast | Implemented | `app/ai/summarizer.py`, `app/broadcast/dispatcher.py`, `app/scheduler/jobs.py` | `tests/test_ai_summarizer.py`, `tests/test_broadcast_dispatcher.py`, `tests/test_scheduler_and_expiry.py` |
 | **FR-015** | Per-process `GeminiRpmLimiter` (`12` RPM, `3` reserved) + `429` cooldown (`60s`/`600s`) | Implemented | `app/ai/client.py`, `app/core/config.py` | `tests/test_ai_client.py` |
@@ -127,7 +128,7 @@ Reusing exact requirement IDs from [`docs/SRS.md`](SRS.md):
 | **FR-042** | Public `GET /api/games` & `GET /api/games/{game_id}` | Implemented | `app/api/games.py`, `schemas/game.py`, `core/repositories.py` | `tests/test_games_api.py` |
 | **FR-043** | Public `/health` & `/api/health` (`disabled`/`ok`/`degraded` channels, `503` on DB failure) | Implemented | `app/api/health.py`, `schemas/health.py`, `channels/manager.py` | `tests/test_health.py` |
 | **FR-044** | JWT admin guard + `GET /api/admin/channels/health` (`401` unauthenticated) | Implemented | `app/core/security.py`, `app/api/admin.py`, `schemas/health.py` | `tests/test_security.py`, `tests/test_admin_channels_api.py` |
-| **NFR-001–013** | Latency, fast-path 0-Gemini UX, fallback 100%, shutdown order `scheduler -> Telegram -> Discord -> DB`, SQLite/MySQL portability | Implemented / **Partial (`NFR-009`, `011`)** | `main.py`, `core/`, `ai/`, `channels/`, `broadcast/`, `scripts/` | All `29` test files + [`docs/PHASE2_TEST_REPORT.md`](PHASE2_TEST_REPORT.md) |
+| **NFR-001–013** | Latency, fast-path 0-Gemini UX, fallback 100%, shutdown order `scheduler -> Telegram -> Discord -> DB`, SQLite/MySQL portability | Implemented / **Partial (`NFR-009`, `011`)** | `main.py`, `core/`, `ai/`, `channels/`, `broadcast/`, `ingestion/`, `scripts/` | All `33` test files + [`docs/PHASE2_TEST_REPORT.md`](PHASE2_TEST_REPORT.md) |
 
 ---
 
@@ -150,6 +151,10 @@ All live runs were executed manually by the operator in Windows PowerShell again
 4. **Live Duplicate Repair Verification (`scripts/dedup_existing.py`):**
    - Pre-repair dry-run identified the exact `2` duplicate API+RSS groups (`4` active rows: `Die Young` and `Will Glow the Wisp`).
    - Applying `--apply` (with atomic timestamped SQLite backup, `status="expired"` on duplicates, carried `"sent"` `BroadcastLog` rows, and `dedup.duplicate_merged` audit logs) reduced live active duplicate groups from **`2 -> 0`**. Subsequent live `live_ingest_once.py` reported **`inserted=0`** with **zero** channel re-sends.
+5. **Live Stale-Offer Remediation (`scripts/expire_stale.py`, Step 8h):**
+   - Comparing active live rows against real GamerPower/Epic/Steam store pages on 14 Dec 2026 revealed `6` stale giveaways out of `29` active rows (`20.7%`).
+   - `scripts/expire_stale.py` dry-run flagged the exact `6` stale rows (`ids 1, 18, 23, 32, 34, 36`) and `5` active `DLC` RSS rows missing `end_date` (`ids 20, 21, 22, 24, 35`).
+   - Applying `--apply` with Uvicorn stopped (creating an atomic timestamped SQLite backup, marking stale rows `status="expired"`, enriching the 5 DLC `end_date`s, writing `expired.missing_from_source` and `reconcile.source_snapshot` rows, preserving all `broadcast_logs`, and causing zero re-broadcasts) reduced live stale active offers from **`6 -> 0`** (`0/23`). A second dry-run showed `0` to expire / `0` to enrich, and two consecutive live ingestions reported `inserted=0` with the 4 lingering expired RSS items not reappearing.
 
 ---
 
@@ -196,6 +201,14 @@ All live runs were executed manually by the operator in Windows PowerShell again
 - **8g-5 Unpadded UTC day format (`3953f99`):** Removed leading zeros from UTC day numbers (`"January 9, 2027 23:59 UTC"`) consistently across cards, lists, prompts, and fallbacks.
 - **8g-6 Traceability & Defence docs (`4f1b267`):** Documented root causes, single-source test gaps, and `2 -> 0` repair counts in `docs/SRS.md` and `docs/PROGRESS.md`.
 
+### Step 8h — Stale-Offer Remediation & Complete-Snapshot Reconciliation
+- **Root Cause & Real-World Comparison (14 Dec 2026):** Manual verification against real Epic Games Store, Steam, and GamerPower pages uncovered **`6` stale active rows out of `29` (`20.7%`)**: `Dying Light - Hellraid` (`id=34`, RSS-sourced item already expired on GamerPower while still lingering in `rss/pc`, where `4` of `12` RSS items were already expired), `Dying Light: The Beast - Action Hero Essentials` (`id=32`, disappeared from CheapShark `$0` deals and now `$7.00` on Epic), `DUNK Playtest` (`id=18`, `end_date=None`, whose `"until December 6"` description clue had only been suppressed in summaries rather than treated as an expiry signal when unconfirmed), plus `3` older API giveaways (`ids 1, 23, 36`) that vanished from GamerPower's active list with `end_date=None`. Why mocks missed it: unit tests had no complete-list absence check, and `GamerPowerSource` (`?type=game`) omitted `5` active `DLC` RSS offers (`ids 20, 21, 22, 24, 35`) from its API list. **Before / after live counts:** **`6` stale active rows of `29` (`20.7%`) → `0` of `23` (`0.0%`)**, plus **`5`** DLC `end_date`s backfilled.
+- **8h-a Complete-Snapshot Reconciler, Enrichment & Circuit-Breaker (`3d80734`):** Captured complete `?platform=pc` (all active PC types including `Game`, `DLC`, `Loot`, `Beta`) and CheapShark `$0` snapshots into zero-DDL `reconcile.source_snapshot` `AuditLog` entries; implemented two-miss scheduler expiry (`expired.missing_from_source`), non-overwriting `end_date` enrichment, empty/anomalous-drop guards, AND-gated `>30%` AND `>RECONCILE_MAX_EXPIRE_ABS=10` circuit-breaker with `AdminAlertService`, `AuditLogRepository.list_operational()` filtering, and `58/58` `.env.example` parity.
+- **8h-b Human-Reviewed Remediation CLI (`7aa90b0`):** Added `scripts/expire_stale.py` (dry-run default using one official snapshot pair; `--apply` verifies Uvicorn/SQLite stopped, creates atomic `backups/freeplay-<UTC>.db`, expires stale rows & fills `end_date`s in one transaction, preserves `broadcast_logs`, never triggers re-broadcasts, and excludes `dedup.duplicate_merged`).
+- **8h-c1 RSS API-Confirmation Rule (`2ebf565`):** Skipped unconfirmed RSS entries when a valid GamerPower `?platform=pc` snapshot exists (`ingest.skipped_unconfirmed_rss`), allowed outage/empty-snapshot RSS inserts only as hidden unconfirmed rows, and blocked RSS reactivation of already-expired rows.
+- **8h-c2 Past-Date Description Hint & Shared `VisibilityContext` (`cfbc07e`):** Added `app/core/visibility.py` (`extract_past_description_deadline` catching DUNK `"until December 6"` without false positives on `"March into battle"` / future / rollover phrases, plus ONE shared `VisibilityContext` evaluator) wired consistently across `GameRepository.list_games(active_only=True)`, `GameRepository.list_all_active`, `BroadcastLogRepository.list_pending_games_for_channels`, and `BroadcastDispatcher._deliver_game_to_channel`.
+- **8h-c3 End-to-End Stale-Offer Suite (`1f2211b`):** Added `tests/test_stale_offer_e2e.py` proving `/api/games`, Telegram, Discord, Q&A `<active_catalog_index>`, and `BroadcastDispatcher` emit zero stale, unconfirmed, or suspect rows after reconciliation and handle API outages, empty `201`, and `>30% + >10` circuit-breaker aborts safely.
+
 ---
 
 ## 7. Known Limitations
@@ -203,7 +216,7 @@ All live runs were executed manually by the operator in Windows PowerShell again
 1. **Gemini Free-Tier Quota & Data Privacy:** Default `GEMINI_MODEL=gemini-3.5-flash-lite` operates under Google AI Studio free-tier limits (`15 RPM / 500 RPD`, enforced via `GeminiRpmLimiter` + `429` cooldown circuit-breaker). Prompts submitted to the free tier may be used by Google to improve its products; FreePlay transmits only public game metadata and gaming questions (never PII, chat IDs, or secrets).
 2. **Single Uvicorn Worker Requirement:** `GeminiRpmLimiter`, `429` cooldown timestamps, `/api/chat` and bot `SlidingWindowRateLimiter` instances, `AdminAlertService` failure counters, `BroadcastDispatcher._lock`, `APScheduler`, and Telegram long-polling all reside in-process. Running `--workers > 1` or `--reload` with bots enabled is unsupported (`409 Conflict` / split quotas).
 3. **Individual Subscriber DM Push Alerts Deferred (`FR-038`):** `/subscribe` stores privacy-safe `(platform, chat_id)` and store filters cleanly, while automated Phase 3 alerts broadcast only to configured Telegram/Discord channels. Direct per-user DM notifications remain future work (truthfully disclosed in `/subscribe` replies).
-4. **SQLite Tested Only (MySQL-Ready via `DATABASE_URL`, Untested):** All schemas (`UTCDateTime`, `String(64)` SHA-256 `claim_url_hash`) are designed for SQLite and MySQL, but all `352` automated tests and live runs executed against SQLite (`DATABASE_URL=sqlite:///./freeplay.db`); live MySQL with `PyMySQL` has not yet been tested (`NFR-011` Partial).
+4. **SQLite Tested Only (MySQL-Ready via `DATABASE_URL`, Untested):** All schemas (`UTCDateTime`, `String(64)` SHA-256 `claim_url_hash`) are designed for SQLite and MySQL, but all `372` automated tests and live runs executed against SQLite (`DATABASE_URL=sqlite:///./freeplay.db`); live MySQL with `PyMySQL` has not yet been tested (`NFR-011` Partial).
 5. **No In-Request Per-Source HTTP Retry or Rate-Limiter Loop (`FR-005` Partial):** `GamerPowerSource`, `CheapSharkSource`, and `RSSSource` enforce `10.0s` timeouts, custom `User-Agent`, and `SourceFetchError` isolation across 30-minute polling intervals, but lack an internal per-request retry/backoff loop or per-source HTTP rate-limiter inside the source adapters.
 6. **Email Admin Alerts Not Implemented (`FR-041`):** Thresholded error alerts deliver exclusively via Telegram (`TELEGRAM_ADMIN_CHAT_ID`); SMTP/email admin notifications are unimplemented and remain future work.
 7. **Sequential Per-Game Broadcast Fan-Out:** `BroadcastDispatcher` delivers each game sequentially across enabled channels to avoid SQLite write-lock contention and preserve `3.0s` pacing, trading off higher sweep latency if a single channel stalls or backs off up to `BROADCAST_RETRY_MAX_SECONDS=30.0s`.
