@@ -27,7 +27,8 @@ from app.core.repositories import (
     BroadcastLogRepository,
     GameRepository,
 )
-from app.models.game import Game, utc_now
+from app.core.visibility import is_game_publicly_visible
+from app.models.game import utc_now
 
 logger = logging.getLogger("freeplay.broadcast.dispatcher")
 
@@ -124,12 +125,6 @@ class BroadcastDispatcher:
 
     def _now(self) -> datetime:
         return _as_utc(self._clock())
-
-    @staticmethod
-    def _is_game_active_and_unexpired(game: Game | None, *, now: datetime) -> bool:
-        if game is None or game.status != "active":
-            return False
-        return not (game.end_date is not None and _as_utc(game.end_date) <= now)
 
     def _compute_backoff_delay(self, attempt_idx: int) -> float:
         base = float(self._settings.broadcast_retry_base_seconds)
@@ -323,7 +318,7 @@ class BroadcastDispatcher:
         now = self._now()
         with session_scope(self._session_factory) as session:
             game = GameRepository.get_by_id(session, game_id)
-            if not self._is_game_active_and_unexpired(game, now=now):
+            if not is_game_publicly_visible(session, game, now=now, check_end_date=True):
                 return ChannelDeliveryOutcome(
                     game_id=game_id,
                     channel_name=channel.name,
@@ -391,7 +386,9 @@ class BroadcastDispatcher:
             attempt_now = self._now()
             with session_scope(self._session_factory) as session:
                 fresh_game = GameRepository.get_by_id(session, game_id)
-                if not self._is_game_active_and_unexpired(fresh_game, now=attempt_now):
+                if not is_game_publicly_visible(
+                    session, fresh_game, now=attempt_now, check_end_date=True
+                ):
                     if real_attempts > 0:
                         BroadcastLogRepository.record_outcome(
                             session,

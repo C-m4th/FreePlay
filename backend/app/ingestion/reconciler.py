@@ -18,6 +18,13 @@ from app.core.repositories import (
     AuditLogRepository,
     GameRepository,
 )
+from app.core.visibility import (
+    VisibilityContext,
+    extract_past_description_deadline,
+    filter_public_games,
+    is_game_publicly_visible,
+    is_suspect_by_description,
+)
 from app.ingestion.base import NormalizedGame, SnapshotEntry, SourceActiveSnapshot
 from app.ingestion.normalizer import (
     extract_gamerpower_slug,
@@ -29,6 +36,26 @@ from app.models.game import Game, utc_now
 logger = logging.getLogger("freeplay.ingestion.reconciler")
 
 RECONCILE_SOURCES: tuple[str, ...] = ("gamerpower", "cheapshark")
+
+__all__ = [
+    "RECONCILE_SOURCES",
+    "EndDateEnrichment",
+    "ReconcileCandidate",
+    "ReconcileReport",
+    "StoredReconcileState",
+    "VisibilityContext",
+    "extract_past_description_deadline",
+    "filter_public_games",
+    "is_game_owned_by_reconcile_source",
+    "is_game_publicly_visible",
+    "is_suspect_by_description",
+    "load_confirmed_game_ids",
+    "load_latest_source_state",
+    "match_game_in_snapshot",
+    "match_normalized_item_in_snapshot",
+    "reconcile_snapshots",
+    "validate_snapshot",
+]
 
 
 def _as_utc(value: datetime) -> datetime:

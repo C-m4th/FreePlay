@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.ai.fallback import TITLE_DERIVABLE_STORES, resolve_display_store_slug
+from app.core.visibility import VisibilityContext
 from app.ingestion.base import NormalizedGame
 from app.ingestion.dedup import (
     SOURCE_PRIORITY,
@@ -349,8 +350,9 @@ class GameRepository:
         active_only: bool = True,
         limit: int = 50,
         offset: int = 0,
+        now: datetime | None = None,
     ) -> tuple[list[Game], int]:
-        """List games filtered by store (matching both direct and generic title-tagged rows)."""
+        """List games filtered by store (and shared public visibility when active_only=True)."""
         conditions = []
         if active_only:
             conditions.append(Game.status == "active")
@@ -358,6 +360,8 @@ class GameRepository:
         canonical_store: str | None = None
         if store is not None and store.strip():
             canonical_store = canonicalize_store_filter(store)
+
+        visibility = VisibilityContext.load(session, now=now) if active_only else None
 
         if canonical_store and canonical_store in TITLE_DERIVABLE_STORES:
             # Match both new normalized rows (store == slug) and older generic rows (pc/drm-free + suffix).
@@ -377,14 +381,23 @@ class GameRepository:
             matched = [
                 row
                 for row in candidates
-                if row.store == canonical_store
-                or resolve_display_store_slug(row.store, row.title) == canonical_store
+                if (
+                    row.store == canonical_store
+                    or resolve_display_store_slug(row.store, row.title) == canonical_store
+                )
+                and (visibility is None or visibility.is_visible(row))
             ]
             total = len(matched)
             return matched[offset : offset + limit], total
 
         if canonical_store:
             conditions.append(Game.store == canonical_store)
+
+        if visibility is not None:
+            stmt = select(Game).where(*conditions).order_by(Game.first_seen.desc(), Game.id.desc())
+            visible = visibility.filter_games(list(session.scalars(stmt).all()))
+            total = len(visible)
+            return visible[offset : offset + limit], total
 
         count_stmt = select(func.count()).select_from(Game)
         items_stmt = select(Game)
@@ -402,15 +415,22 @@ class GameRepository:
         return items, total
 
     @staticmethod
-    def list_all_active(session: Session, *, limit: int = 200) -> list[Game]:
-        """Return all active games newest-first (bounded) for compact AI catalog indexing."""
+    def list_all_active(
+        session: Session,
+        *,
+        limit: int = 200,
+        now: datetime | None = None,
+    ) -> list[Game]:
+        """Return publicly visible active games newest-first (bounded) for AI catalog indexing."""
         stmt = (
             select(Game)
             .where(Game.status == "active")
             .order_by(Game.first_seen.desc(), Game.id.desc())
-            .limit(limit)
         )
-        return list(session.scalars(stmt).all())
+        visible = VisibilityContext.load(session, now=now).filter_games(
+            list(session.scalars(stmt).all())
+        )
+        return visible[:limit]
 
     @staticmethod
     def expire_ended_games(
@@ -783,9 +803,12 @@ class BroadcastLogRepository:
             .where(*conditions)
             .order_by(Game.first_seen.asc(), Game.id.asc())
         )
-        if limit is not None:
-            stmt = stmt.limit(limit)
-        return list(session.scalars(stmt).all())
+        candidates = list(session.scalars(stmt).all())
+        eligible = VisibilityContext.load(session, now=cutoff).filter_games(
+            candidates,
+            check_end_date=True,
+        )
+        return eligible[:limit] if limit is not None else eligible
 
     @staticmethod
     def reset_abandoned(
