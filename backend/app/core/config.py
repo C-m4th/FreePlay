@@ -5,6 +5,11 @@ from functools import lru_cache
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.ranking import (
+    VALID_LIST_SORT_MODES,
+    parse_offer_rank_order,
+)
+
 DEFAULT_JWT_PLACEHOLDER = "CHANGE_ME_TO_A_LONG_RANDOM_HEX_SECRET"
 
 
@@ -97,6 +102,13 @@ class Settings(BaseSettings):
     admin_alert_failure_threshold: int = Field(default=3, ge=1, le=50)
     admin_alert_cooldown_seconds: float = Field(default=900.0, ge=0.0, le=86400.0)
 
+    # Offer classification & list ranking
+    offer_rank_order: str = (
+        "full_game_store,store_content,full_game_key,early_access,"
+        "playtest_beta,trial_temporary,unclassified_game"
+    )
+    list_sort_mode: str = "ending_soon_then_newest"
+
     # Extended channels (deferred until Core MVP is stable)
     enable_meta: bool = False
     enable_whatsapp: bool = False
@@ -110,6 +122,11 @@ class Settings(BaseSettings):
     def rss_feeds_list(self) -> list[str]:
         """Parse comma-separated RSS feed URLs into a list."""
         return [feed.strip() for feed in self.rss_feeds.split(",") if feed.strip()]
+
+    @property
+    def offer_rank_order_list(self) -> tuple[str, ...]:
+        """Parse configured OFFER_RANK_ORDER into validated canonical category names."""
+        return parse_offer_rank_order(self.offer_rank_order)
 
     @property
     def discord_guild_id_int(self) -> int | None:
@@ -151,6 +168,17 @@ class Settings(BaseSettings):
         raw_guild = (self.discord_guild_id or "").strip()
         if raw_guild and (not raw_guild.isdigit() or int(raw_guild) <= 0):
             raise ValueError("DISCORD_GUILD_ID must be a positive integer Discord server ID.")
+        return self
+
+    @model_validator(mode="after")
+    def validate_ranking_settings(self) -> "Settings":
+        """Validate OFFER_RANK_ORDER category names and LIST_SORT_MODE."""
+        parse_offer_rank_order(self.offer_rank_order)
+        mode = self.list_sort_mode.strip().lower()
+        if mode not in VALID_LIST_SORT_MODES:
+            allowed = ", ".join(sorted(VALID_LIST_SORT_MODES))
+            raise ValueError(f"LIST_SORT_MODE must be one of: {allowed}.")
+        self.list_sort_mode = mode
         return self
 
 

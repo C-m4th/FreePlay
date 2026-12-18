@@ -1,0 +1,535 @@
+"""Pure offer classification and list-ranking helpers (API type primary + heuristic fallback)."""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from app.models.game import Game
+
+logger = logging.getLogger("freeplay.core.ranking")
+
+OfferCategory = Literal[
+    "full_game_store",
+    "store_content",
+    "full_game_key",
+    "early_access",
+    "playtest_beta",
+    "trial_temporary",
+    "unclassified_game",
+    "non_game",
+]
+
+DEFAULT_OFFER_RANK_ORDER: tuple[str, ...] = (
+    "full_game_store",
+    "store_content",
+    "full_game_key",
+    "early_access",
+    "playtest_beta",
+    "trial_temporary",
+    "unclassified_game",
+)
+RANKABLE_CATEGORIES: frozenset[str] = frozenset(DEFAULT_OFFER_RANK_ORDER)
+VALID_LIST_SORT_MODES: frozenset[str] = frozenset({"ending_soon_then_newest", "newest"})
+ENDING_SOON_WINDOW_HOURS = 48
+
+CATEGORY_LABELS: dict[str, str] = {
+    "full_game_store": "Full game",
+    "store_content": "DLC",
+    "full_game_key": "Key",
+    "early_access": "Early Access",
+    "playtest_beta": "Playtest",
+    "trial_temporary": "Trial",
+    "unclassified_game": "Game",
+    "non_game": "Non-game",
+}
+
+CATEGORY_PLURALS: dict[str, str] = {
+    "full_game_store": "full games",
+    "store_content": "DLC/packs",
+    "full_game_key": "keys",
+    "early_access": "early access",
+    "playtest_beta": "playtests/betas",
+    "trial_temporary": "trials",
+    "unclassified_game": "other games",
+}
+
+_KNOWN_GAME_STORE_SLUGS: frozenset[str] = frozenset(
+    {
+        "epic",
+        "steam",
+        "gog",
+        "itch",
+        "ubisoft",
+        "ea",
+        "indiegala",
+        "stove",
+        "humble",
+        "amazon",
+        "microsoft",
+        "battlenet",
+        "fanatical",
+        "greenmangaming",
+    }
+)
+
+_NEEDS_BASE_GAME_RE = re.compile(
+    r"\b(?:base\s+game(?:\s+[^.\n]{0,60})?\s+is\s+required|"
+    r"requires\s+(?:the\s+)?base\s+game|base\s+game\s+required)\b",
+    re.IGNORECASE,
+)
+
+# 1. non_game patterns (extensions, tools, and GamerPower self-promos)
+_NON_GAME_TITLE_RE = re.compile(
+    r"\b(?:(?:chrome|firefox|edge|safari|browser)\s+(?:extension|plugin|add-?on)|"
+    r"giveaway\s+alerts|dungeonloot|"
+    r"(?:companion|mobile|desktop)\s+app|"
+    r"software\s+license|vpn\s+subscription|antivirus)\b",
+    re.IGNORECASE,
+)
+_NON_GAME_SELF_PROMO_RE = re.compile(
+    r"\b(?:the\s+gamerpower\s+team|we\s+created|gamerpower\s+giveaway\s+alerts|"
+    r"our\s+chrome\s+extension|dungeonloot)\b",
+    re.IGNORECASE,
+)
+
+# 2. playtest_beta patterns (takes precedence over early_access & full_game_key)
+_PLAYTEST_BETA_RE = re.compile(
+    r"\b(?:playtest|closed\s+beta|open\s+beta|beta\s+test|beta\s+key|"
+    r"closed\s+alpha|open\s+alpha|alpha\s+test|tech\s+test|stress\s+test)\b|"
+    r"[\(\[]\s*(?:beta|alpha|playtest)\s*[\)\]]",
+    re.IGNORECASE,
+)
+
+# 3. trial_temporary patterns
+_TRIAL_RE = re.compile(
+    r"\b(?:free\s+weekend|free\s+play\s+days?|free\s+trial|"
+    r"trial\s+version|playable\s+demo|\bdemo\b|weekend\s+trial)\b",
+    re.IGNORECASE,
+)
+
+# 4. store_content patterns (DLC, expansions, packs, in-game loot, bonus codes)
+_STORE_CONTENT_TITLE_RE = re.compile(
+    r"\b(?:dlc|expansion|add-?on|season\s+pass|bonus\s+code|"
+    r"in-game\s+(?:loot|item|content|currency|reward|bundle)|"
+    r"cosmetic\s+(?:pack|bundle|set)|soundtrack|artbook)\b|"
+    r"\b(?:costume|skin|memory|holiday|starter|booster|loot|item|dlc|"
+    r"weapon|character|hero|celebration|anniversary|content|expansion|bonus)\s+pack\b",
+    re.IGNORECASE,
+)
+_STORE_CONTENT_DESC_RE = re.compile(
+    r"\(dlc\)|\bdlc\s+content\b|\bthis\s+dlc\b|"
+    r"\bin-game\s+(?:loot|item|gear|outfits?|currency|reward)\b|"
+    r"\bbonus\s+code\b|\bholiday\s+ops\b",
+    re.IGNORECASE,
+)
+
+# 5. early_access pattern
+_EARLY_ACCESS_RE = re.compile(r"\bearly\s+access\b", re.IGNORECASE)
+
+# 6. full_game_key patterns (third-party key giveaways vs direct storefront grants)
+_KEY_TITLE_RE = re.compile(
+    r"\bkey\s+giveaway\b|\b(?:steam|gog|epic|ubisoft)\s+key\b",
+    re.IGNORECASE,
+)
+_KEY_DESC_RE = re.compile(
+    r"\bvia\s+(?:fanatical|humble|alienware|steelseries|gleam|"
+    r"intel\s+gaming\s+access|lenovo\s+legion)\b|"
+    r"\balienware\s+(?:arena|account)\b|\bsteelseries\s+gg\b|"
+    r"\barena\s+reward\s+points\b|\bactivate\s+a\s+product\s+on\s+steam\b|"
+    r"\bredeem\s+your\s+(?:steam|gog|epic)\s+key\b",
+    re.IGNORECASE,
+)
+
+# 7. full_game_store description cue
+_DIRECT_STORE_DESC_RE = re.compile(
+    r"\b(?:add\s+to\s+your\s+library|free\s+to\s+keep|download\s+or\s+claim)\b",
+    re.IGNORECASE,
+)
+
+_classifier_disagreement_count = 0
+
+
+def get_classifier_disagreement_count() -> int:
+    """Return process-wide count of API-type vs heuristic classifier disagreements."""
+    return _classifier_disagreement_count
+
+
+def reset_classifier_disagreement_count() -> None:
+    """Reset the process-wide classifier disagreement counter (for deterministic tests)."""
+    global _classifier_disagreement_count
+    _classifier_disagreement_count = 0
+
+
+@dataclass(frozen=True)
+class OfferClassification:
+    """Deterministic classification result for a single giveaway offer."""
+
+    category: OfferCategory
+    reason: str
+    needs_base_game: bool = False
+    signal_source: Literal["api_type", "heuristic"] = "heuristic"
+    api_type: str | None = None
+    heuristic_category: OfferCategory | None = None
+    disagreed: bool = False
+
+    @property
+    def label(self) -> str:
+        """Short display category label without base-game qualifier."""
+        return CATEGORY_LABELS.get(self.category, "Game")
+
+    @property
+    def short_label(self) -> str:
+        """Compact display badge for list items (adds base-game hint when needed)."""
+        if self.category == "store_content" and self.needs_base_game:
+            return "DLC · needs base game"
+        return self.label
+
+
+@dataclass(frozen=True)
+class RankedOffer:
+    """One ranked offer pairing a Game ORM row with its OfferClassification."""
+
+    game: Game
+    classification: OfferClassification
+    rank_index: int
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def detect_needs_base_game(description_raw: str | None) -> bool:
+    """Return True when description text states the base game is required."""
+    return bool(description_raw and _NEEDS_BASE_GAME_RE.search(description_raw))
+
+
+def classify_offer_heuristic(game: Game) -> OfferClassification:
+    """Classify an offer strictly from stored title, description, store, and source fields."""
+    from app.ai.fallback import resolve_display_store_slug
+
+    title = (game.title or "").strip()
+    desc = (game.description_raw or "").strip()
+    needs_base = detect_needs_base_game(desc)
+
+    if _NON_GAME_TITLE_RE.search(title) or _NON_GAME_SELF_PROMO_RE.search(desc):
+        reason = (
+            "GamerPower self-promotion text"
+            if _NON_GAME_SELF_PROMO_RE.search(f"{title} {desc}")
+            else "Browser extension, app, or tool giveaway"
+        )
+        return OfferClassification(
+            category="non_game",
+            reason=reason,
+            needs_base_game=False,
+            signal_source="heuristic",
+            heuristic_category="non_game",
+        )
+
+    if _PLAYTEST_BETA_RE.search(title) or _PLAYTEST_BETA_RE.search(desc):
+        return OfferClassification(
+            category="playtest_beta",
+            reason="Playtest, beta, or alpha build access",
+            needs_base_game=False,
+            signal_source="heuristic",
+            heuristic_category="playtest_beta",
+        )
+
+    if _TRIAL_RE.search(title) or _TRIAL_RE.search(desc):
+        return OfferClassification(
+            category="trial_temporary",
+            reason="Temporary free weekend, trial, or demo",
+            needs_base_game=False,
+            signal_source="heuristic",
+            heuristic_category="trial_temporary",
+        )
+
+    if (
+        _STORE_CONTENT_TITLE_RE.search(title)
+        or _STORE_CONTENT_DESC_RE.search(desc)
+        or needs_base
+    ):
+        return OfferClassification(
+            category="store_content",
+            reason="DLC, pack, bonus code, or in-game content",
+            needs_base_game=needs_base,
+            signal_source="heuristic",
+            heuristic_category="store_content",
+        )
+
+    if _EARLY_ACCESS_RE.search(title) or _EARLY_ACCESS_RE.search(desc):
+        return OfferClassification(
+            category="early_access",
+            reason="Early access giveaway",
+            needs_base_game=False,
+            signal_source="heuristic",
+            heuristic_category="early_access",
+        )
+
+    if _KEY_TITLE_RE.search(title) or _KEY_DESC_RE.search(desc):
+        return OfferClassification(
+            category="full_game_key",
+            reason="Third-party game key giveaway",
+            needs_base_game=False,
+            signal_source="heuristic",
+            heuristic_category="full_game_key",
+        )
+
+    display_store = resolve_display_store_slug(game.store, title)
+    if (
+        display_store in _KNOWN_GAME_STORE_SLUGS
+        or game.source == "cheapshark"
+        or _DIRECT_STORE_DESC_RE.search(desc)
+    ):
+        return OfferClassification(
+            category="full_game_store",
+            reason=f"Direct storefront giveaway ({display_store})",
+            needs_base_game=False,
+            signal_source="heuristic",
+            heuristic_category="full_game_store",
+        )
+
+    return OfferClassification(
+        category="unclassified_game",
+        reason="No strong store, key, DLC, playtest, or trial marker found",
+        needs_base_game=False,
+        signal_source="heuristic",
+        heuristic_category="unclassified_game",
+    )
+
+
+def _map_api_type(
+    api_type: str,
+    heuristic: OfferClassification,
+) -> tuple[OfferCategory, str, bool] | None:
+    """Resolve authoritative API type alongside heuristic detail (returns None if unknown)."""
+    norm = api_type.strip().lower()
+    h_cat = heuristic.category
+
+    if norm == "other":
+        return (
+            "non_game",
+            "GamerPower API type 'Other'",
+            h_cat != "non_game",
+        )
+    if norm in {"dlc", "loot", "in-game loot"}:
+        return (
+            "store_content",
+            f"GamerPower API type '{api_type.strip()}'",
+            h_cat != "store_content",
+        )
+    if norm == "beta":
+        return (
+            "playtest_beta",
+            "GamerPower API type 'Beta'",
+            h_cat != "playtest_beta",
+        )
+    if norm == "early access":
+        resolved: OfferCategory = "playtest_beta" if h_cat == "playtest_beta" else "early_access"
+        disagreed = h_cat not in {"early_access", "playtest_beta"}
+        return (
+            resolved,
+            f"GamerPower API type '{api_type.strip()}'"
+            + (" (playtest marker)" if resolved == "playtest_beta" else ""),
+            disagreed,
+        )
+    if norm == "game":
+        if h_cat == "trial_temporary":
+            return ("trial_temporary", "GamerPower API 'Game' refined as trial/demo", False)
+        if h_cat == "full_game_key":
+            return ("full_game_key", "GamerPower API 'Game' refined as third-party key", False)
+        disagreed = h_cat not in {"full_game_store", "full_game_key", "trial_temporary"}
+        return ("full_game_store", "GamerPower API type 'Game'", disagreed)
+    return None
+
+
+def classify_offer(
+    game: Game,
+    *,
+    api_type: str | None = None,
+) -> OfferClassification:
+    """Classify a giveaway using stored API type first, falling back to title/text heuristics."""
+    global _classifier_disagreement_count
+    heuristic = classify_offer_heuristic(game)
+    raw_api = (api_type or "").strip() or None
+
+    # GamerPower self-promotions & browser extensions stay excluded even if mis-tagged upstream.
+    if heuristic.category == "non_game":
+        disagreed = raw_api is not None and raw_api.lower() != "other"
+        if disagreed:
+            _classifier_disagreement_count += 1
+            logger.info(
+                "classifier_disagreement: game_id=%s title=%r api_type=%r -> "
+                "non_game override vs heuristic=non_game (%s)",
+                getattr(game, "id", None),
+                game.title,
+                raw_api,
+                heuristic.reason,
+            )
+        return OfferClassification(
+            category="non_game",
+            reason=heuristic.reason,
+            needs_base_game=False,
+            signal_source="heuristic" if raw_api is None else "api_type",
+            api_type=raw_api,
+            heuristic_category="non_game",
+            disagreed=disagreed,
+        )
+
+    if raw_api is not None:
+        mapped = _map_api_type(raw_api, heuristic)
+        if mapped is not None:
+            category, reason, disagreed = mapped
+            if disagreed:
+                _classifier_disagreement_count += 1
+                logger.info(
+                    "classifier_disagreement: game_id=%s title=%r api_type=%r "
+                    "assigned=%s heuristic=%s",
+                    getattr(game, "id", None),
+                    game.title,
+                    raw_api,
+                    category,
+                    heuristic.category,
+                )
+            return OfferClassification(
+                category=category,
+                reason=reason,
+                needs_base_game=(
+                    heuristic.needs_base_game if category == "store_content" else False
+                ),
+                signal_source="api_type",
+                api_type=raw_api,
+                heuristic_category=heuristic.category,
+                disagreed=disagreed,
+            )
+
+    return OfferClassification(
+        category=heuristic.category,
+        reason=heuristic.reason,
+        needs_base_game=heuristic.needs_base_game,
+        signal_source="heuristic",
+        api_type=raw_api,
+        heuristic_category=heuristic.category,
+        disagreed=False,
+    )
+
+
+def parse_offer_rank_order(raw: str | Sequence[str] | None) -> tuple[str, ...]:
+    """Parse and validate an OFFER_RANK_ORDER string or sequence."""
+    if raw is None:
+        return DEFAULT_OFFER_RANK_ORDER
+    tokens = [part.strip() for part in raw.split(",")] if isinstance(raw, str) else [
+        str(part).strip() for part in raw
+    ]
+    cleaned = [tok for tok in tokens if tok]
+    if not cleaned:
+        return DEFAULT_OFFER_RANK_ORDER
+
+    seen: list[str] = []
+    for tok in cleaned:
+        norm = tok.lower()
+        if norm not in RANKABLE_CATEGORIES:
+            raise ValueError(
+                f"Invalid OFFER_RANK_ORDER category '{tok}'. "
+                f"Allowed: {', '.join(DEFAULT_OFFER_RANK_ORDER)}."
+            )
+        if norm not in seen:
+            seen.append(norm)
+
+    for default_cat in DEFAULT_OFFER_RANK_ORDER:
+        if default_cat not in seen:
+            seen.append(default_cat)
+    return tuple(seen)
+
+
+def _safe_epoch_seconds(value: datetime | None, *, fallback: float = 0.0) -> float:
+    if value is None:
+        return fallback
+    return _as_utc(value).timestamp()
+
+
+def rank_offers(
+    games: Sequence[Game],
+    *,
+    now: datetime | None = None,
+    mode: str = "ending_soon_then_newest",
+    rank_order: Sequence[str] | str | None = None,
+    api_types: Mapping[int, str | None] | None = None,
+    exclude_non_games: bool = True,
+    log_unclassified: bool = True,
+) -> list[RankedOffer]:
+    """Classify and deterministically rank giveaways for list and query surfaces."""
+    cutoff = _as_utc(now) if now is not None else datetime.now(UTC)
+    soon_cutoff = cutoff + timedelta(hours=ENDING_SOON_WINDOW_HOURS)
+    order_tuple = parse_offer_rank_order(rank_order)
+    order_map = {cat: idx for idx, cat in enumerate(order_tuple)}
+
+    eff_mode = (mode or "ending_soon_then_newest").strip().lower()
+    if eff_mode not in {"ending_soon_then_newest", "newest", "ending"}:
+        raise ValueError(
+            f"Unsupported list sort mode '{mode}'. "
+            "Allowed: ending_soon_then_newest, newest, ending."
+        )
+
+    items: list[RankedOffer] = []
+    unclassified_titles: list[str] = []
+
+    for game in games:
+        api_type = api_types.get(game.id) if api_types is not None else None
+        classification = classify_offer(game, api_type=api_type)
+        if classification.category == "non_game":
+            if exclude_non_games:
+                continue
+            rank_idx = len(order_tuple)
+        else:
+            rank_idx = order_map[classification.category]
+            if classification.category == "unclassified_game":
+                unclassified_titles.append(game.title)
+        items.append(
+            RankedOffer(
+                game=game,
+                classification=classification,
+                rank_index=rank_idx,
+            )
+        )
+
+    if log_unclassified and unclassified_titles:
+        logger.info(
+            "offer_ranking unclassified_game count=%d titles=%s",
+            len(unclassified_titles),
+            unclassified_titles[:5],
+        )
+
+    def _sort_key(item: RankedOffer) -> tuple[Any, ...]:
+        game = item.game
+        first_seen_ts = _safe_epoch_seconds(game.first_seen, fallback=0.0)
+        game_id = int(getattr(game, "id", 0) or 0)
+        end_dt = _as_utc(game.end_date) if game.end_date is not None else None
+
+        if eff_mode == "newest":
+            return (item.rank_index, -first_seen_ts, -game_id)
+
+        if eff_mode == "ending":
+            has_end = end_dt is not None
+            end_ts = end_dt.timestamp() if end_dt is not None else float("inf")
+            return (0 if has_end else 1, end_ts, item.rank_index, -first_seen_ts, -game_id)
+
+        # Default: "ending_soon_then_newest" — active deadlines within 48h surface first within rank.
+        ending_soon = end_dt is not None and cutoff < end_dt <= soon_cutoff
+        end_ts = end_dt.timestamp() if ending_soon and end_dt is not None else 0.0
+        return (
+            item.rank_index,
+            0 if ending_soon else 1,
+            end_ts,
+            -first_seen_ts,
+            -game_id,
+        )
+
+    return sorted(items, key=_sort_key)

@@ -72,6 +72,8 @@ class StoredReconcileState:
     active_count: int
     miss_counts: dict[int, int]
     confirmed_game_ids: set[int]
+    entry_types_by_id: dict[str, str] = field(default_factory=dict)
+    entry_types_by_slug: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -151,11 +153,29 @@ def load_latest_source_state(session: Session, source: str) -> StoredReconcileSt
             active_count = int(details.get("active_count") or 0)
         except (TypeError, ValueError):
             active_count = 0
+        raw_types_by_id = details.get("entry_types_by_id")
+        entry_types_by_id: dict[str, str] = {}
+        if isinstance(raw_types_by_id, dict):
+            for key, val in raw_types_by_id.items():
+                k = str(key).strip()
+                v = str(val).strip()
+                if k and v:
+                    entry_types_by_id[k] = v
+        raw_types_by_slug = details.get("entry_types_by_slug")
+        entry_types_by_slug: dict[str, str] = {}
+        if isinstance(raw_types_by_slug, dict):
+            for key, val in raw_types_by_slug.items():
+                k = str(key).strip().lower()
+                v = str(val).strip()
+                if k and v:
+                    entry_types_by_slug[k] = v
         return StoredReconcileState(
             source=target,
             active_count=active_count,
             miss_counts=miss_counts,
             confirmed_game_ids=confirmed_ids,
+            entry_types_by_id=entry_types_by_id,
+            entry_types_by_slug=entry_types_by_slug,
         )
     return None
 
@@ -421,6 +441,26 @@ def reconcile_snapshots(
         )
 
     for norm_source, snapshot in evaluated_snapshots.items():
+        details_payload: dict[str, object] = {
+            "source": norm_source,
+            "active_count": snapshot.active_count,
+            "confirmed_game_ids": confirmed_by_source[norm_source],
+            "miss_counts": {str(k): v for k, v in next_miss_by_source[norm_source].items()},
+        }
+        entry_types_by_id = {
+            sid: entry.item_type
+            for sid, entry in snapshot.entries_by_id.items()
+            if entry.item_type
+        }
+        entry_types_by_slug = {
+            slug: entry.item_type
+            for slug, entry in snapshot.entries_by_slug.items()
+            if entry.item_type
+        }
+        if entry_types_by_id:
+            details_payload["entry_types_by_id"] = entry_types_by_id
+        if entry_types_by_slug:
+            details_payload["entry_types_by_slug"] = entry_types_by_slug
         AuditLogRepository.record(
             session,
             event_type=RECONCILE_SNAPSHOT_EVENT_TYPE,
@@ -429,12 +469,7 @@ def reconcile_snapshots(
                 f"Recorded reconciliation snapshot for '{norm_source}' "
                 f"(active_api={snapshot.active_count}, confirmed={len(confirmed_by_source[norm_source])})"
             ),
-            details={
-                "source": norm_source,
-                "active_count": snapshot.active_count,
-                "confirmed_game_ids": confirmed_by_source[norm_source],
-                "miss_counts": {str(k): v for k, v in next_miss_by_source[norm_source].items()},
-            },
+            details=details_payload,
         )
 
     session.flush()

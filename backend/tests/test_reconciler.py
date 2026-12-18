@@ -892,3 +892,36 @@ async def test_expired_row_reappearing_in_rss_never_reactivates_or_creates_new_r
     assert db_session.query(Game).count() == 2
     db_session.refresh(expired_row)
     assert expired_row.status == "expired"
+
+
+def test_reconcile_snapshot_persists_compact_entry_types_by_id_and_slug(
+    test_settings: Settings,
+    db_session: Session,
+) -> None:
+    """reconcile.source_snapshot stores compact item_type maps and load_latest_source_state reads them."""
+    now = utc_now().replace(microsecond=0)
+    make_game(
+        db_session,
+        id=71,
+        title="Typed Game",
+        normalized_title="typed game",
+        store="epic",
+        source="gamerpower",
+        source_id="3886",
+        claim_url="https://www.gamerpower.com/open/bunnyhop-epic-games-giveaway",
+    )
+    snap = _gp_snapshot(
+        [
+            ("3886", "bunnyhop-epic-games-giveaway", "Game", None),
+            ("2409", "giveaway-alerts-chrome-extension", "Other", None),
+            ("3802", "scallywags-playtest-steam-key-giveaway", "Early Access", None),
+        ]
+    )
+    reconcile_snapshots(db_session, {"gamerpower": snap}, test_settings, now=now)
+    db_session.commit()
+
+    state = load_latest_source_state(db_session, "gamerpower")
+    assert state is not None
+    assert state.entry_types_by_id["3886"] == "Game"
+    assert state.entry_types_by_id["2409"] == "Other"
+    assert state.entry_types_by_slug["scallywags-playtest-steam-key-giveaway"] == "Early Access"
