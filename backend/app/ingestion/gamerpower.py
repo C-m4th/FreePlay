@@ -19,7 +19,7 @@ from app.ingestion.normalizer import extract_gamerpower_slug, parse_end_date
 logger = logging.getLogger("freeplay.ingestion.gamerpower")
 
 GAMERPOWER_ATTRIBUTION = "GamerPower (https://www.gamerpower.com)"
-_EXCLUDED_TYPES = frozenset({"dlc", "loot", "in-game loot", "beta"})
+_EXCLUDED_TYPES = frozenset({"dlc", "loot", "in-game loot", "beta", "other"})
 
 
 def _as_non_empty_str(value: Any) -> str | None:

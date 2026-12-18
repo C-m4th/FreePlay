@@ -259,3 +259,39 @@ async def test_rss_source_parses_xml_and_isolates_malformed_or_failed_feeds(
         )
         with pytest.raises(SourceFetchError, match="timed out"):
             await single_source.fetch()
+
+
+async def test_gamerpower_source_skips_other_type_at_ingestion_yet_captures_snapshot_type(
+    test_settings: Settings,
+) -> None:
+    """GamerPowerSource excludes type='Other' from parsed items while preserving snapshot item_type."""
+    source = GamerPowerSource(test_settings)
+    payload = [
+        {
+            "id": 3886,
+            "title": "Bunnyhop (Epic Games) Giveaway",
+            "open_giveaway_url": "https://www.gamerpower.com/open/bunnyhop-epic-games-giveaway",
+            "platforms": "PC, Epic Games Store",
+            "type": "Game",
+            "status": "Active",
+        },
+        {
+            "id": 2409,
+            "title": "Giveaway Alerts Chrome Extension",
+            "open_giveaway_url": "https://www.gamerpower.com/open/giveaway-alerts-chrome-extension",
+            "platforms": "PC",
+            "type": "Other",
+            "status": "Active",
+        },
+    ]
+
+    with respx.mock(assert_all_called=True) as mock_http:
+        mock_http.get("https://www.gamerpower.com/api/giveaways").mock(
+            return_value=httpx.Response(200, json=payload)
+        )
+        items = await source.fetch()
+
+    assert [item.title for item in items] == ["Bunnyhop (Epic Games) Giveaway"]
+    assert source.last_active_snapshot is not None
+    assert source.last_active_snapshot.entries_by_id["2409"].item_type == "Other"
+    assert source.last_active_snapshot.entries_by_id["3886"].item_type == "Game"

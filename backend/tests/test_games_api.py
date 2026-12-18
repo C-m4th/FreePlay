@@ -165,7 +165,10 @@ async def test_expiry_job_hides_expired_games_from_default_api_and_detail_route(
         first_seen=now - timedelta(hours=1),
     )
 
-    assert client.get("/api/games").json()["total"] == 1
+    # Read-time VisibilityContext hides past-end_date rows even before run_expiry_job runs,
+    # while active_only=false still reflects status='active' until expiry commits.
+    assert client.get("/api/games").json() == {"items": [], "total": 0}
+    assert client.get("/api/games", params={"active_only": "false"}).json()["items"][0]["status"] == "active"
 
     await run_expiry_job(create_session_factory(db_engine), now=now)
 

@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from app.ai.prompts import build_compact_game_index
 from app.broadcast import BroadcastDispatcher
 from app.channels import Channel, ChannelHealth, ChannelManager, SendResult
 from app.core.config import Settings
@@ -305,3 +306,100 @@ async def test_pre_broadcast_guard_blocks_unconfirmed_and_suspect_even_with_expl
     second_report = await dispatcher.dispatch_pending(actor="scheduler", pacing_seconds=0.0)
     assert second_report.sent_count == 1
     assert channel.sent_ids == [visible_gp.id, unconfirmed_rss.id]
+
+
+async def test_visibility_excludes_non_games_everywhere_and_hides_past_end_date_at_read_time(
+    test_settings: Settings,
+    db_engine: Engine,
+    db_session: Session,
+) -> None:
+    """Non-game items & past-end_date active rows never appear in lists, Q&A index, or broadcasts."""
+    now = utc_now().replace(microsecond=0)
+    valid_game = make_game(
+        db_session,
+        title="Bunnyhop (Epic Games) Giveaway",
+        normalized_title="bunnyhop",
+        store="epic",
+        source="gamerpower",
+        source_id="3886",
+        claim_url="https://www.gamerpower.com/open/bunnyhop-epic-games-giveaway",
+        end_date=now + timedelta(days=10),
+        first_seen=now - timedelta(hours=3),
+    )
+    chrome_ext = make_game(
+        db_session,
+        title="Giveaway Alerts Chrome Extension",
+        normalized_title="giveaway alerts chrome extension",
+        store="pc",
+        source="gamerpower",
+        source_id="2409",
+        claim_url="https://www.gamerpower.com/open/giveaway-alerts-chrome-extension",
+        description_raw="GamerPower Giveaway Alerts Chrome Extension keeps you notified.",
+        end_date=None,
+        first_seen=now - timedelta(hours=1),
+    )
+    dungeonloot = make_game(
+        db_session,
+        title="DungeonLoot: Open Beta Has Arrived!",
+        normalized_title="dungeonloot open beta has arrived",
+        store="epic",
+        source="gamerpower",
+        source_id="3293",
+        claim_url="https://www.gamerpower.com/open/dungeonloot-open-beta-has-arrived",
+        description_raw=(
+            "The GamerPower team is on a quest to bring more loot to gamers, so we created DungeonLoot."
+        ),
+        end_date=None,
+        first_seen=now - timedelta(hours=1),
+    )
+    stale_active_end_passed = make_game(
+        db_session,
+        title="Ended Yesterday Still ActiveStatus (Epic Games) Giveaway",
+        normalized_title="ended yesterday",
+        store="epic",
+        source="gamerpower",
+        source_id="3874",
+        claim_url="https://www.gamerpower.com/open/ended-yesterday",
+        end_date=now - timedelta(hours=1),
+        first_seen=now - timedelta(days=5),
+        status="active",
+    )
+    db_session.commit()
+
+    ctx = VisibilityContext.load(db_session, now=now)
+    assert ctx.exclusion_reason(valid_game) is None
+    assert ctx.exclusion_reason(chrome_ext) == "non_game"
+    assert ctx.exclusion_reason(dungeonloot) == "non_game"
+    assert ctx.exclusion_reason(stale_active_end_passed) == "expired_end_date"
+
+    list_items, total = GameRepository.list_games(db_session, active_only=True, now=now)
+    assert [g.id for g in list_items] == [valid_game.id]
+    assert total == 1
+
+    qa_active = GameRepository.list_all_active(db_session, now=now)
+    assert [g.id for g in qa_active] == [valid_game.id]
+    qa_index_titles = [entry["title"] for entry in build_compact_game_index(qa_active)]
+    assert qa_index_titles == [valid_game.title]
+
+    pending = BroadcastLogRepository.list_pending_games_for_channels(
+        db_session,
+        channel_names=["telegram", "discord"],
+        now=now,
+        max_age_hours=None,
+    )
+    assert [g.id for g in pending] == [valid_game.id]
+
+    channel = _RecordingChannel("telegram")
+    dispatcher = BroadcastDispatcher(
+        ChannelManager([channel], test_settings),
+        create_session_factory(db_engine),
+        test_settings,
+        clock=lambda: now,
+    )
+    report = await dispatcher.dispatch_pending(
+        actor="manual",
+        game_ids=[valid_game.id, chrome_ext.id, dungeonloot.id, stale_active_end_passed.id],
+        pacing_seconds=0.0,
+    )
+    assert report.sent_count == 1
+    assert channel.sent_ids == [valid_game.id]

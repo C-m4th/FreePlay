@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.ranking import classify_offer
+from app.ingestion.normalizer import (
+    extract_gamerpower_slug,
+    is_gamerpower_attributed_metadata,
+)
 from app.models.audit_log import AuditLog
 from app.models.game import Game, utc_now
 
@@ -182,7 +187,10 @@ def _load_merged_duplicate_ids(session: Session) -> frozenset[int]:
     return frozenset(merged_ids)
 
 
-def _load_confirmed_game_ids(session: Session) -> frozenset[int]:
+def _load_snapshot_visibility_metadata(
+    session: Session,
+) -> tuple[frozenset[int], dict[str, str], dict[str, str]]:
+    """Load confirmed game IDs plus GamerPower API entry types from latest snapshots."""
     rows = session.scalars(
         select(AuditLog)
         .where(AuditLog.event_type == _RECONCILE_SNAPSHOT_EVENT_TYPE)
@@ -191,6 +199,8 @@ def _load_confirmed_game_ids(session: Session) -> frozenset[int]:
     ).all()
     seen_sources: set[str] = set()
     confirmed: set[int] = set()
+    gp_types_by_id: dict[str, str] = {}
+    gp_types_by_slug: dict[str, str] = {}
     for row in rows:
         details = row.details if isinstance(row.details, dict) else {}
         src = str(details.get("source") or "").strip().lower()
@@ -204,9 +214,24 @@ def _load_confirmed_game_ids(session: Session) -> frozenset[int]:
                     confirmed.add(int(item))
                 except (TypeError, ValueError):
                     continue
+        if src == "gamerpower":
+            raw_by_id = details.get("entry_types_by_id")
+            if isinstance(raw_by_id, dict):
+                for key, val in raw_by_id.items():
+                    k = str(key).strip()
+                    v = str(val).strip()
+                    if k and v:
+                        gp_types_by_id[k] = v
+            raw_by_slug = details.get("entry_types_by_slug")
+            if isinstance(raw_by_slug, dict):
+                for key, val in raw_by_slug.items():
+                    k = str(key).strip().lower()
+                    v = str(val).strip()
+                    if k and v:
+                        gp_types_by_slug[k] = v
         if len(seen_sources) == len(_RECONCILE_SOURCES):
             break
-    return frozenset(confirmed)
+    return frozenset(confirmed), gp_types_by_id, gp_types_by_slug
 
 
 @dataclass(frozen=True)
@@ -216,18 +241,44 @@ class VisibilityContext:
     now: datetime
     confirmed_game_ids: frozenset[int]
     merged_duplicate_ids: frozenset[int]
+    api_types_by_id: dict[str, str] = field(default_factory=dict)
+    api_types_by_slug: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def load(cls, session: Session, *, now: datetime | None = None) -> VisibilityContext:
-        """Load reconciliation confirmation & duplicate-exclusion state once for a query."""
+        """Load reconciliation confirmation, API types, and duplicate state once per query."""
         cutoff = _as_utc(now) if now is not None else utc_now()
+        confirmed, gp_by_id, gp_by_slug = _load_snapshot_visibility_metadata(session)
         return cls(
             now=cutoff,
-            confirmed_game_ids=_load_confirmed_game_ids(session),
+            confirmed_game_ids=confirmed,
             merged_duplicate_ids=_load_merged_duplicate_ids(session),
+            api_types_by_id=gp_by_id,
+            api_types_by_slug=gp_by_slug,
         )
 
-    def exclusion_reason(self, game: Game, *, check_end_date: bool = False) -> str | None:
+    def get_api_type(self, game: Game) -> str | None:
+        """Return persisted GamerPower API type (by ID or slug) for a giveaway, else None."""
+        is_gp = game.source == "gamerpower" or (
+            game.source == "rss"
+            and is_gamerpower_attributed_metadata(
+                source=game.source,
+                source_attribution=game.source_attribution,
+                claim_url=game.claim_url,
+            )
+        )
+        if not is_gp:
+            return None
+        sid = (game.source_id or "").strip()
+        if sid and sid in self.api_types_by_id:
+            return self.api_types_by_id[sid]
+        for candidate in (game.claim_url, game.source_id):
+            slug = extract_gamerpower_slug(candidate)
+            if slug and slug in self.api_types_by_slug:
+                return self.api_types_by_slug[slug]
+        return None
+
+    def exclusion_reason(self, game: Game, *, check_end_date: bool = True) -> str | None:
         """Return the exclusion reason string if ineligible, or None when eligible."""
         if game.status != "active":
             return "inactive"
@@ -235,6 +286,9 @@ class VisibilityContext:
             return "merged_duplicate"
         if check_end_date and game.end_date is not None and _as_utc(game.end_date) <= self.now:
             return "expired_end_date"
+        api_type = self.get_api_type(game)
+        if classify_offer(game, api_type=api_type).category == "non_game":
+            return "non_game"
         api_confirmed = game.id in self.confirmed_game_ids
         if game.source == "rss" and not api_confirmed:
             return "unconfirmed_rss"
@@ -242,7 +296,7 @@ class VisibilityContext:
             return "suspect_past_description"
         return None
 
-    def is_visible(self, game: Game, *, check_end_date: bool = False) -> bool:
+    def is_visible(self, game: Game, *, check_end_date: bool = True) -> bool:
         """Return True when the giveaway is eligible for public display and Q&A."""
         return self.exclusion_reason(game, check_end_date=check_end_date) is None
 
@@ -254,7 +308,7 @@ class VisibilityContext:
         self,
         games: Sequence[Game],
         *,
-        check_end_date: bool = False,
+        check_end_date: bool = True,
     ) -> list[Game]:
         """Return eligible games preserving input ordering."""
         return [game for game in games if self.is_visible(game, check_end_date=check_end_date)]
@@ -265,7 +319,7 @@ def filter_public_games(
     games: Sequence[Game],
     *,
     now: datetime | None = None,
-    check_end_date: bool = False,
+    check_end_date: bool = True,
 ) -> list[Game]:
     """Filter games using ONE shared VisibilityContext for public lists, API, Q&A, or broadcast."""
     return VisibilityContext.load(session, now=now).filter_games(
@@ -279,7 +333,7 @@ def is_game_publicly_visible(
     game: Game | None,
     *,
     now: datetime | None = None,
-    check_end_date: bool = False,
+    check_end_date: bool = True,
 ) -> bool:
     """Return True when a single Game row is visible/eligible under shared reconciliation rules."""
     if game is None:
