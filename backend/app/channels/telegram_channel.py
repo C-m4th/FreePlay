@@ -33,7 +33,7 @@ from telegram.ext import (
     filters,
 )
 
-from app.ai.catalog_intent import detect_catalog_intent
+from app.ai.catalog_intent import detect_catalog_intent, parse_latest_args
 from app.ai.client import GeminiClient
 from app.ai.disclaimer import REFUSAL_DISCLAIMER
 from app.ai.guardrails import filter_urls, match_feedback_phrase
@@ -60,7 +60,6 @@ from app.core.db import SessionLocal, session_scope
 from app.core.logging import sanitize_error_message
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.repositories import GameRepository, SubscriberRepository
-from app.ingestion.normalizer import canonicalize_store_filter
 from app.models.game import Game
 
 logger = logging.getLogger("freeplay.channels.telegram")
@@ -615,21 +614,28 @@ class TelegramChannel(Channel):
         message: Any,
         *,
         store_slug: str | None,
+        category: str | None = None,
     ) -> None:
-        """Query active games for an optional store slug and send shared formatted list part(s)."""
+        """Query ranked active games for store/category filters and send formatted list part(s)."""
         list_cap = self._settings.telegram_list_max_items
         with session_scope(self._session_factory) as session:
             page = GameRepository.list_ranked_games(
                 session,
                 store=store_slug,
+                category=category,
                 sort="best",
                 limit=list_cap,
                 settings=self._settings,
             )
+            classifications = {item.game.id: item.classification for item in page.items}
             parts = format_telegram_game_list_parts(
                 [item.game for item in page.items],
                 total=page.total,
                 store_slug=store_slug,
+                category=category,
+                classifications=classifications,
+                hidden_category_counts=page.hidden_category_counts,
+                rank_order=self._settings.offer_rank_order_list,
                 max_items=list_cap,
                 channel_id=self._settings.telegram_channel_id,
                 channel_url=self._settings.telegram_channel_url,
@@ -647,9 +653,9 @@ class TelegramChannel(Channel):
             return
 
         args = [arg.strip() for arg in (getattr(context, "args", None) or []) if arg.strip()]
-        raw_store = " ".join(args) if args else None
-        store_slug = canonicalize_store_filter(raw_store) if raw_store else None
-        await self._reply_game_list(message, store_slug=store_slug)
+        raw_args = " ".join(args) if args else None
+        store_slug, category = parse_latest_args(raw_args)
+        await self._reply_game_list(message, store_slug=store_slug, category=category)
 
     async def handle_steam(
         self,
@@ -734,6 +740,7 @@ class TelegramChannel(Channel):
             await self._reply_game_list(
                 message,
                 store_slug=catalog_intent.store_slug,
+                category=catalog_intent.category,
             )
             return
 

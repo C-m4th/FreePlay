@@ -210,6 +210,7 @@ def sanitize_untrusted_text(text: str, max_chars: int) -> tuple[str, bool]:
 _GAMING_TERMS = re.compile(
     r"\b(?:games?|gaming|giveaways?|free|claim\w*|store|steam|epic|gog|itch|itchio|stove|humble|ubisoft|"
     r"origin|prime gaming|indiegala|fanatical|launcher|pc|windows|platforms?|genres?|dlc|"
+    r"betas?|trials?|demos?|early\s+access|"
     r"expansion|worth|price|cost|value|deals?|ends?|ending|expire\w*|deadline|until|specs?|"
     r"requirements?|ram|gpu|cpu|graphics|multiplayer|single-?player|co-?op|online|offline|"
     r"controller|rpg|fps|shooter|strategy|puzzle|platformer|indie|horror|adventure|racing|"

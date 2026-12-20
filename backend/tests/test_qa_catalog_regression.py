@@ -225,6 +225,7 @@ async def test_30_game_regression_catalog_consistency_and_feedback(
         assert "7 active Steam giveaways" in (dc_embed.title or "")
         assert dc_embed.fields[-1].value == (
             "Showing 5 of 7 active Steam giveaways.\n"
+            "Also available: 2 full games.\n"
             "For more details, please check the <#123456789012345678> channel."
         )
         dc_steam_answers.add(str(dc_embed.to_dict()))

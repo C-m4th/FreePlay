@@ -11,7 +11,7 @@ import discord
 from discord import app_commands
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.ai.catalog_intent import detect_catalog_intent
+from app.ai.catalog_intent import detect_catalog_intent, parse_latest_args
 from app.ai.client import GeminiClient
 from app.ai.disclaimer import REFUSAL_DISCLAIMER
 from app.ai.guardrails import match_feedback_phrase
@@ -37,7 +37,6 @@ from app.core.db import SessionLocal, session_scope
 from app.core.logging import sanitize_error_message
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.repositories import GameRepository, SubscriberRepository
-from app.ingestion.normalizer import canonicalize_store_filter
 from app.models.game import Game
 
 logger = logging.getLogger("freeplay.channels.discord")
@@ -439,6 +438,7 @@ class DiscordChannel(Channel):
             await self._reply_game_list(
                 interaction,
                 store_slug=catalog_intent.store_slug,
+                category=catalog_intent.category,
             )
             return
 
@@ -467,21 +467,28 @@ class DiscordChannel(Channel):
         interaction: discord.Interaction,
         *,
         store_slug: str | None,
+        category: str | None = None,
     ) -> None:
-        """Query active games for an optional store slug and send Rich Embed list part(s)."""
+        """Query ranked active games for store/category filters and send Rich Embed list part(s)."""
         list_cap = self._settings.discord_list_max_items
         with session_scope(self._session_factory) as session:
             page = GameRepository.list_ranked_games(
                 session,
                 store=store_slug,
+                category=category,
                 sort="best",
                 limit=list_cap,
                 settings=self._settings,
             )
+            classifications = {item.game.id: item.classification for item in page.items}
             embeds = format_discord_game_list_embeds(
                 [item.game for item in page.items],
                 total=page.total,
                 store_slug=store_slug,
+                category=category,
+                classifications=classifications,
+                hidden_category_counts=page.hidden_category_counts,
+                rank_order=self._settings.offer_rank_order_list,
                 max_items=list_cap,
                 channel_id=self._settings.discord_channel_id,
             )
@@ -499,9 +506,9 @@ class DiscordChannel(Channel):
     ) -> None:
         """Return active giveaways directly from DB as a Rich Embed (0 Gemini calls)."""
         await interaction.response.defer(thinking=True)
-        raw_store = store.strip() if store and store.strip() else None
-        store_slug = canonicalize_store_filter(raw_store) if raw_store else None
-        await self._reply_game_list(interaction, store_slug=store_slug)
+        raw_args = store.strip() if store and store.strip() else None
+        store_slug, category = parse_latest_args(raw_args)
+        await self._reply_game_list(interaction, store_slug=store_slug, category=category)
 
     async def handle_steam(self, interaction: discord.Interaction) -> None:
         """Return active Steam giveaways directly from DB (0 Gemini calls)."""

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from app.ai.fallback import (
@@ -15,6 +15,13 @@ from app.ai.guardrails import (
     MAX_QUESTION_CHARS,
     detect_prompt_injection,
     normalize_text,
+)
+from app.core.ranking import (
+    CATEGORY_PLURALS,
+    OfferClassification,
+    classify_offer,
+    format_also_available_note,
+    resolve_category_word,
 )
 from app.models.game import Game
 
@@ -36,6 +43,20 @@ _STORE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("battlenet", re.compile(r"\b(?:battle\.?net|blizzard)\b", re.IGNORECASE)),
     ("amazon", re.compile(r"\b(?:prime\s+gaming|amazon(?:\s+games)?)\b", re.IGNORECASE)),
     ("microsoft", re.compile(r"\b(?:microsoft\s+store|xbox\s+pc)\b", re.IGNORECASE)),
+)
+
+_CATEGORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("playtest_beta", re.compile(r"\b(?:playtests?|betas?|alphas?)\b", re.IGNORECASE)),
+    (
+        "store_content",
+        re.compile(
+            r"\b(?:dlcs?|add-?ons?|expansions?|bonus\s+codes?|in-game\s+loot|loot)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    ("full_game_key", re.compile(r"\bkeys?\b", re.IGNORECASE)),
+    ("trial_temporary", re.compile(r"\b(?:free\s+weekends?|trials?|demos?)\b", re.IGNORECASE)),
+    ("early_access", re.compile(r"\bearly\s+access\b", re.IGNORECASE)),
 )
 
 _GENERAL_CATALOG_PHRASES = frozenset(
@@ -150,9 +171,46 @@ _CATALOG_FILLER_WORDS = frozenset(
 
 @dataclass(frozen=True)
 class CatalogIntent:
-    """Represents a deterministic catalog listing request."""
+    """Represents a deterministic store- and/or category-filtered catalog request."""
 
     store_slug: str | None
+    category: str | None = None
+
+
+def parse_latest_args(raw_args: str | None) -> tuple[str | None, str | None]:
+    """Parse `/latest [store] [category]` arguments without inventing unknown categories."""
+    from app.ingestion.normalizer import canonicalize_store_filter
+
+    cleaned = " ".join((raw_args or "").strip().split())
+    if not cleaned:
+        return None, None
+
+    # Exact category keyword first (e.g. "playtests", "dlc", "keys", "early access")
+    exact_cat = resolve_category_word(cleaned)
+    if exact_cat is not None:
+        return None, exact_cat
+
+    matched_stores: list[tuple[str, re.Pattern[str]]] = [
+        (slug, pat) for slug, pat in _STORE_PATTERNS if pat.search(cleaned)
+    ]
+    matched_cats: list[tuple[str, re.Pattern[str]]] = [
+        (cat, pat) for cat, pat in _CATEGORY_PATTERNS if pat.search(cleaned)
+    ]
+
+    if len(matched_stores) == 1 and len(matched_cats) == 1:
+        s_slug, s_pat = matched_stores[0]
+        c_slug, c_pat = matched_cats[0]
+        leftover = c_pat.sub(" ", s_pat.sub(" ", cleaned))
+        if not re.findall(r"[a-z0-9]+", leftover.lower()):
+            return s_slug, c_slug
+
+    if len(matched_cats) == 1 and not matched_stores:
+        c_slug, c_pat = matched_cats[0]
+        leftover = c_pat.sub(" ", cleaned)
+        if not re.findall(r"[a-z0-9]+", leftover.lower()):
+            return None, c_slug
+
+    return canonicalize_store_filter(cleaned), None
 
 
 def detect_catalog_intent(
@@ -160,46 +218,77 @@ def detect_catalog_intent(
     *,
     game_scoped: bool = False,
 ) -> CatalogIntent | None:
-    """Return CatalogIntent for store-filtered or full-catalog listing queries, else None."""
+    """Return CatalogIntent for store, category, or full-catalog listing queries, else None."""
     if game_scoped:
         return None
     normalized = normalize_text(question or "", MAX_QUESTION_CHARS)
     if not normalized or detect_prompt_injection(normalized):
         return None
 
-    matched_stores: list[tuple[str, re.Pattern[str]]] = []
-    for slug, pattern in _STORE_PATTERNS:
-        if pattern.search(normalized):
-            matched_stores.append((slug, pattern))
+    matched_stores: list[tuple[str, re.Pattern[str]]] = [
+        (slug, pattern) for slug, pattern in _STORE_PATTERNS if pattern.search(normalized)
+    ]
+    matched_cats: list[tuple[str, re.Pattern[str]]] = [
+        (cat, pattern) for cat, pattern in _CATEGORY_PATTERNS if pattern.search(normalized)
+    ]
 
-    if len(matched_stores) > 1:
+    if len(matched_stores) > 1 or len(matched_cats) > 1:
         return None
 
-    if len(matched_stores) == 1:
-        slug, pattern = matched_stores[0]
-        stripped = pattern.sub(" ", normalized)
+    if matched_stores or matched_cats:
+        stripped = normalized
+        store_slug: str | None = None
+        category: str | None = None
+        if matched_stores:
+            store_slug, s_pattern = matched_stores[0]
+            stripped = s_pattern.sub(" ", stripped)
+        if matched_cats:
+            category, c_pattern = matched_cats[0]
+            stripped = c_pattern.sub(" ", stripped)
         stripped = re.sub(r"\bhow\s+many\b", " ", stripped, flags=re.IGNORECASE)
         tokens = re.findall(r"[a-z0-9']+", stripped.lower())
         remaining = [tok for tok in tokens if tok not in _CATALOG_FILLER_WORDS]
         if not remaining:
-            return CatalogIntent(store_slug=slug)
+            return CatalogIntent(store_slug=store_slug, category=category)
         return None
 
     cleaned_phrase = " ".join(normalized.lower().strip().rstrip("?!.,;: ").split())
     if cleaned_phrase in _GENERAL_CATALOG_PHRASES:
-        return CatalogIntent(store_slug=None)
+        return CatalogIntent(store_slug=None, category=None)
     return None
 
 
-def catalog_zero_match_message(store_slug: str | None) -> str:
-    """Return the user-facing empty-store message for deterministic catalog queries."""
+def catalog_zero_match_message(
+    store_slug: str | None,
+    *,
+    category: str | None = None,
+) -> str:
+    """Return the user-facing empty message for deterministic catalog queries."""
+    if category:
+        cat_plural = CATEGORY_PLURALS.get(category, "offers")
+        if store_slug:
+            return (
+                f"There are currently no active {store_display_name(store_slug)} "
+                f"{cat_plural} in FreePlay."
+            )
+        return f"There are currently no active {cat_plural} in FreePlay."
     if store_slug:
         return f"There are currently no active {store_display_name(store_slug)} giveaways in FreePlay."
     return "There are currently no active free PC game giveaways in FreePlay."
 
 
-def catalog_header(total: int, store_slug: str | None) -> str:
+def catalog_header(
+    total: int,
+    store_slug: str | None,
+    *,
+    category: str | None = None,
+) -> str:
     """Build a concise count header for deterministic catalog replies."""
+    if category:
+        cat_plural = CATEGORY_PLURALS.get(category, "offers")
+        if store_slug:
+            return f"{total} active {store_display_name(store_slug)} {cat_plural}:"
+        return f"{total} active {cat_plural}:"
     noun = "giveaway" if total == 1 else "giveaways"
     if store_slug:
         return f"{total} active {store_display_name(store_slug)} {noun}:"
@@ -220,23 +309,41 @@ def build_plain_catalog_reply(
     total: int,
     *,
     store_slug: str | None,
+    category: str | None = None,
+    classifications: Mapping[int, OfferClassification] | None = None,
+    hidden_category_counts: Mapping[str, int] | None = None,
+    rank_order: Sequence[str] | str | None = None,
 ) -> str:
     """Format a deterministic plain-text catalog reply for GroundedQA / REST chat."""
     if total <= 0 or not games:
-        return catalog_zero_match_message(store_slug)
+        return catalog_zero_match_message(store_slug, category=category)
 
     selected = list(games)[:CATALOG_LIST_LIMIT]
-    lines = [catalog_header(total, store_slug), ""]
+    lines = [catalog_header(total, store_slug, category=category), ""]
     for idx, game in enumerate(selected, start=1):
+        cls = (
+            classifications.get(game.id) if classifications is not None else None
+        ) or classify_offer(game)
         store_name = resolve_display_store_name(game.store, game.title)
         worth = f" | Worth: {game.worth}" if game.worth else ""
         expiry = format_end_date(game.end_date)
         claim = (game.claim_url or "").strip() or "Check official store page"
-        lines.append(f"{idx}. {game.title} — {store_name}{worth} | Ends: {expiry} | Claim: {claim}")
+        lines.append(
+            f"{idx}. {game.title} [{cls.short_label}] — {store_name}{worth} | "
+            f"Ends: {expiry} | Claim: {claim}"
+        )
     more = catalog_more_line(total, len(selected), store_slug)
-    if more:
+    also = format_also_available_note(
+        hidden_category_counts,
+        store_slug=store_slug,
+        rank_order=rank_order,
+    )
+    if more or also:
         lines.append("")
-        lines.append(more)
+        if more:
+            lines.append(more)
+        if also:
+            lines.append(also)
     return "\n".join(lines)
 
 
@@ -248,4 +355,5 @@ __all__ = [
     "catalog_more_line",
     "catalog_zero_match_message",
     "detect_catalog_intent",
+    "parse_latest_args",
 ]

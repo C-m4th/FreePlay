@@ -272,7 +272,7 @@ async def test_step8f_mixed_store_fixtures_zero_one_five_and_eight_games(
     eight_embed = ix_eight.followup_messages[0]["embed"]
     assert len([f for f in eight_embed.fields if f.name != "\u200b"]) == 5
     assert eight_embed.fields[-1].value == (
-        f"Showing 5 of 8 active Steam giveaways.\n{pointer}"
+        f"Showing 5 of 8 active Steam giveaways.\nAlso available: 3 full games.\n{pointer}"
     )
 
 
@@ -492,7 +492,7 @@ async def test_step8f_compact_item_format_pointer_and_non_regression(
     await channel.handle_steam(ix)
     embed = ix.followup_messages[0]["embed"]
     game_field = embed.fields[0]
-    assert game_field.value.splitlines()[0] == "**Steam**"
+    assert game_field.value.splitlines()[0] == "Full game · **Steam**"
     assert " | " not in game_field.value
     assert " — " not in game_field.value
     assert "· ·" not in game_field.value

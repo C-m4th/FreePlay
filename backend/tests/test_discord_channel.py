@@ -400,6 +400,7 @@ async def test_discord_slash_commands_ask_latest_subscribe_unsubscribe(
     assert len([f for f in latest_embed.fields if f.name != "\u200b"]) == 5
     assert latest_embed.fields[-1].value == (
         "Showing 5 of 8 active free PC game giveaways.\n"
+        "Also available: 3 full games.\n"
         "For more details, please check the <#987654321098765432> channel."
     )
     assert len(latest_embed) <= DISCORD_EMBED_MAX_TOTAL
@@ -530,6 +531,7 @@ async def test_discord_ask_catalog_queries_filter_store_and_skip_ai(
     assert "6 active Steam giveaways" in (steam_embed.title or "")
     assert steam_embed.fields[-1].value == (
         "Showing 5 of 6 active Steam giveaways.\n"
+        "Also available: 1 full game.\n"
         "For more details, please check the <#987654321098765432> channel."
     )
     assert steam_embed.footer.text == TEMPLATE_DISCLAIMER
@@ -651,6 +653,7 @@ async def test_discord_store_commands_and_configurable_list_cap(
     )
     assert ix_cmd.followup_messages[0]["embed"].fields[-1].value == (
         "Showing 5 of 7 active Steam giveaways.\n"
+        "Also available: 2 full games.\n"
         "For more details, please check the <#987654321098765432> channel."
     )
 
@@ -685,6 +688,7 @@ async def test_discord_store_commands_and_configurable_list_cap(
     assert len([f for f in custom_embed.fields if f.name != "\u200b"]) == 2
     assert custom_embed.fields[-1].value == (
         "Showing 2 of 7 active Steam giveaways.\n"
+        "Also available: 5 full games.\n"
         "For more details, please check the <#987654321098765432> channel."
     )
     assert fake_sdk.calls == []

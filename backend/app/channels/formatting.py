@@ -19,7 +19,7 @@ Outbound alert and game-list URL & channel-link rule:
 
 import html
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from urllib.parse import urlsplit
 
 import discord
@@ -39,12 +39,19 @@ from app.ai.disclaimer import (
 )
 from app.ai.fallback import (
     build_fallback_summary,
+    build_list_template_summary,
     format_end_date,
     resolve_display_store_name,
     store_display_name,
 )
 from app.ai.guardrails import filter_urls, match_feedback_phrase, normalize_text
 from app.ai.summarizer import has_ungrounded_summary_date
+from app.core.ranking import (
+    CATEGORY_PLURALS,
+    OfferClassification,
+    classify_offer,
+    format_also_available_note,
+)
 from app.models.game import Game
 
 GAMERPOWER_ATTRIBUTION_URL = "https://www.gamerpower.com"
@@ -357,18 +364,38 @@ def format_telegram_alert(game: Game) -> TelegramAlertPayload:
     )
 
 
-def list_showing_note(total: int, shown: int, store_slug: str | None) -> str | None:
+def list_showing_note(
+    total: int,
+    shown: int,
+    store_slug: str | None,
+    *,
+    category: str | None = None,
+) -> str | None:
     """Return the shared 'Showing X of Y active ...' line when more giveaways exist."""
     if total <= shown:
         return None
+    if category:
+        cat_plural = CATEGORY_PLURALS.get(category, "offers")
+        if store_slug:
+            return (
+                f"Showing {shown} of {total} active "
+                f"{store_display_name(store_slug)} {cat_plural}."
+            )
+        return f"Showing {shown} of {total} active {cat_plural}."
     if store_slug:
         return f"Showing {shown} of {total} active {store_display_name(store_slug)} giveaways."
     return f"Showing {shown} of {total} active free PC game giveaways."
 
 
-def telegram_showing_note(total: int, shown: int, store_slug: str | None) -> str | None:
+def telegram_showing_note(
+    total: int,
+    shown: int,
+    store_slug: str | None,
+    *,
+    category: str | None = None,
+) -> str | None:
     """Return the Telegram 'Showing X of Y active ...' line when more giveaways exist."""
-    return list_showing_note(total, shown, store_slug)
+    return list_showing_note(total, shown, store_slug, category=category)
 
 
 def resolve_telegram_channel_url(
@@ -477,6 +504,7 @@ def _build_telegram_item_blocks(
     *,
     snippet_cap: int,
     title_cap: int,
+    classifications: Mapping[int, OfferClassification] | None = None,
 ) -> tuple[list[str], bool]:
     """Build atomic Telegram HTML blocks per game without splitting inside tags or entities."""
     blocks: list[str] = []
@@ -485,6 +513,18 @@ def _build_telegram_item_blocks(
         title, summary, _tags, platform, expiry, worth, store_name, is_fb, _disc = (
             _resolve_card_fields(game)
         )
+        cls = (
+            classifications.get(game.id) if classifications is not None else None
+        ) or classify_offer(game)
+        if is_fb:
+            summary = sanitize_untrusted_field(
+                build_list_template_summary(
+                    game,
+                    category=cls.category,
+                    needs_base_game=cls.needs_base_game,
+                ),
+                max_chars=400,
+            )
         if snippet_cap > 0 and summary and not is_fb:
             has_ai_summary = True
         short_title = escape_telegram_html(_truncate_plain(title, title_cap))
@@ -494,9 +534,10 @@ def _build_telegram_item_blocks(
             if not _store_equals_platform(store_name, platform)
             else ""
         )
+        cat_badge = escape_telegram_html(cls.short_label)
         lines = [
             f"<b>{idx}. {short_title}</b>{store_segment}{worth_note}",
-            f"Ends: {escape_telegram_html(_truncate_plain(expiry, 50))}",
+            f"{cat_badge} · Ends: {escape_telegram_html(_truncate_plain(expiry, 50))}",
         ]
         if snippet_cap > 0 and summary:
             lines.append(escape_telegram_html(_truncate_plain(summary, snippet_cap)))
@@ -514,6 +555,10 @@ def format_telegram_game_list_parts(
     *,
     total: int | None = None,
     store_slug: str | None = None,
+    category: str | None = None,
+    classifications: Mapping[int, OfferClassification] | None = None,
+    hidden_category_counts: Mapping[str, int] | None = None,
+    rank_order: Sequence[str] | str | None = None,
     max_items: int = TELEGRAM_LIST_DEFAULT_MAX_ITEMS,
     split_budget: int = TELEGRAM_LIST_SPLIT_BUDGET,
     max_parts: int = TELEGRAM_LIST_MAX_PARTS,
@@ -529,23 +574,34 @@ def format_telegram_game_list_parts(
     )
     if resolved_total <= 0 or not selected:
         empty_raw = (
-            catalog_zero_match_message(store_slug)
-            if store_slug
+            catalog_zero_match_message(store_slug, category=category)
+            if (store_slug or category)
             else "No active free PC game giveaways are listed right now. Please check back later."
         )
         empty_msg = escape_telegram_html(empty_raw)
         template_footer = f"<i>{escape_telegram_html(TEMPLATE_DISCLAIMER)}</i>"
         return [f"{empty_msg}\n\n{channel_footer}\n\n{template_footer}"]
 
-    header = f"<b>{escape_telegram_html(catalog_header(resolved_total, store_slug))}</b>"
-    more = telegram_showing_note(resolved_total, len(selected), store_slug)
-    showing_line = escape_telegram_html(more) if more else None
+    header = f"<b>{escape_telegram_html(catalog_header(resolved_total, store_slug, category=category))}</b>"
+    more = telegram_showing_note(resolved_total, len(selected), store_slug, category=category)
+    also = (
+        format_also_available_note(
+            hidden_category_counts,
+            store_slug=store_slug,
+            rank_order=rank_order,
+        )
+        if not category
+        else None
+    )
+    showing_parts = [escape_telegram_html(seg) for seg in (more, also) if seg]
+    showing_line = "\n".join(showing_parts) if showing_parts else None
 
     for snippet_cap, title_cap in _TELEGRAM_SUMMARY_LADDER:
         blocks, has_ai_summary = _build_telegram_item_blocks(
             selected,
             snippet_cap=snippet_cap,
             title_cap=title_cap,
+            classifications=classifications,
         )
         footer_disclaimer = disclaimer_for(not has_ai_summary)
         footer_lines = [channel_footer, f"<i>{escape_telegram_html(footer_disclaimer)}</i>"]
@@ -560,7 +616,12 @@ def format_telegram_game_list_parts(
         if packed is not None:
             return packed
 
-    blocks, _has_ai = _build_telegram_item_blocks(selected, snippet_cap=0, title_cap=40)
+    blocks, _has_ai = _build_telegram_item_blocks(
+        selected,
+        snippet_cap=0,
+        title_cap=40,
+        classifications=classifications,
+    )
     tail_parts = [part for part in (showing_line, channel_footer) if part]
     tail_parts.append(f"<i>{escape_telegram_html(TEMPLATE_DISCLAIMER)}</i>")
     body = f"{header}\n\n" + "\n\n".join(blocks)
@@ -579,6 +640,10 @@ def format_telegram_latest(
     *,
     total: int | None = None,
     store_slug: str | None = None,
+    category: str | None = None,
+    classifications: Mapping[int, OfferClassification] | None = None,
+    hidden_category_counts: Mapping[str, int] | None = None,
+    rank_order: Sequence[str] | str | None = None,
     max_items: int = TELEGRAM_LIST_DEFAULT_MAX_ITEMS,
     channel_id: str | None = None,
     channel_url: str | None = None,
@@ -588,6 +653,10 @@ def format_telegram_latest(
         games,
         total=total,
         store_slug=store_slug,
+        category=category,
+        classifications=classifications,
+        hidden_category_counts=hidden_category_counts,
+        rank_order=rank_order,
         max_items=max_items,
         split_budget=TELEGRAM_MESSAGE_MAX_VISIBLE,
         max_parts=1,
@@ -764,13 +833,24 @@ def _format_discord_list_item_value(
     game: Game,
     *,
     snippet_cap: int,
+    classification: OfferClassification | None = None,
 ) -> tuple[str, bool]:
     """Build a compact Discord list item body with ' · ' separators and zero dangling delimiters."""
     _title, summary, _tags, platform, _expiry, worth, store_name, is_fb, _disc = (
         _resolve_card_fields(game)
     )
+    cls = classification or classify_offer(game)
+    if is_fb:
+        summary = sanitize_untrusted_field(
+            build_list_template_summary(
+                game,
+                category=cls.category,
+                needs_base_game=cls.needs_base_game,
+            ),
+            max_chars=400,
+        )
     used_ai_summary = bool(snippet_cap > 0 and summary and not is_fb)
-    meta_parts: list[str] = []
+    meta_parts: list[str] = [escape_discord_text(cls.short_label)]
     if not _store_equals_platform(store_name, platform):
         meta_parts.append(f"**{escape_discord_text(store_name)}**")
     if worth:
@@ -798,6 +878,10 @@ def format_discord_game_list_embeds(
     *,
     total: int | None = None,
     store_slug: str | None = None,
+    category: str | None = None,
+    classifications: Mapping[int, OfferClassification] | None = None,
+    hidden_category_counts: Mapping[str, int] | None = None,
+    rank_order: Sequence[str] | str | None = None,
     max_items: int = LATEST_MAX_GAMES,
     embed_budget: int = DISCORD_EMBED_MAX_TOTAL,
     max_embeds: int = DISCORD_LIST_MAX_EMBEDS,
@@ -808,14 +892,22 @@ def format_discord_game_list_embeds(
     resolved_total = len(games) if total is None else total
     pointer = resolve_discord_channel_pointer(channel_id)
     if resolved_total <= 0 or not selected:
-        empty_title = (
-            f"{store_display_name(store_slug)} Giveaways"
-            if store_slug
-            else "Latest Free PC Game Giveaways"
-        )
+        if category:
+            cat_title = CATEGORY_PLURALS.get(category, "Offers").title()
+            empty_title = (
+                f"{store_display_name(store_slug)} {cat_title}"
+                if store_slug
+                else f"Active {cat_title}"
+            )
+        else:
+            empty_title = (
+                f"{store_display_name(store_slug)} Giveaways"
+                if store_slug
+                else "Latest Free PC Game Giveaways"
+            )
         empty_desc = (
-            catalog_zero_match_message(store_slug)
-            if store_slug
+            catalog_zero_match_message(store_slug, category=category)
+            if (store_slug or category)
             else "No active free PC game giveaways are listed right now. Check back later."
         )
         full_empty_desc = f"{empty_desc}\n\n{pointer}" if pointer else empty_desc
@@ -827,9 +919,18 @@ def format_discord_game_list_embeds(
         empty_embed.set_footer(text=_truncate_plain(TEMPLATE_DISCLAIMER, DISCORD_FOOTER_LIMIT))
         return [empty_embed]
 
-    title_text = catalog_header(resolved_total, store_slug).rstrip(":")
-    showing = list_showing_note(resolved_total, len(selected), store_slug)
-    bottom_note = "\n".join(part for part in (showing, pointer) if part) or None
+    title_text = catalog_header(resolved_total, store_slug, category=category).rstrip(":")
+    showing = list_showing_note(resolved_total, len(selected), store_slug, category=category)
+    also = (
+        format_also_available_note(
+            hidden_category_counts,
+            store_slug=store_slug,
+            rank_order=rank_order,
+        )
+        if not category
+        else None
+    )
+    bottom_note = "\n".join(part for part in (showing, also, pointer) if part) or None
 
     def _build_fields(snippet_cap: int, title_cap: int) -> tuple[list[tuple[str, str]], bool]:
         fields: list[tuple[str, str]] = []
@@ -838,7 +939,12 @@ def format_discord_game_list_embeds(
             if not is_safe_https_url(game.claim_url):
                 continue
             title = sanitize_untrusted_field(game.title or "Free PC Game", max_chars=255) or "Free PC Game"
-            item_value, item_used_ai = _format_discord_list_item_value(game, snippet_cap=snippet_cap)
+            cls = classifications.get(game.id) if classifications is not None else None
+            item_value, item_used_ai = _format_discord_list_item_value(
+                game,
+                snippet_cap=snippet_cap,
+                classification=cls,
+            )
             if item_used_ai:
                 has_ai_summary = True
             field_name = _truncate_plain(
@@ -851,13 +957,13 @@ def format_discord_game_list_embeds(
     probe_fields, _ = _build_fields(0, 80)
     if not probe_fields:
         empty_desc = (
-            catalog_zero_match_message(store_slug)
-            if store_slug
+            catalog_zero_match_message(store_slug, category=category)
+            if (store_slug or category)
             else "No active free PC game giveaways are listed right now. Check back later."
         )
         full_empty_desc = f"{empty_desc}\n\n{pointer}" if pointer else empty_desc
         empty_embed = discord.Embed(
-            title=catalog_header(0, store_slug).rstrip(":"),
+            title=catalog_header(0, store_slug, category=category).rstrip(":"),
             description=full_empty_desc,
             color=discord.Color.from_rgb(100, 116, 139),
         )
@@ -904,6 +1010,10 @@ def format_discord_latest(
     *,
     total: int | None = None,
     store_slug: str | None = None,
+    category: str | None = None,
+    classifications: Mapping[int, OfferClassification] | None = None,
+    hidden_category_counts: Mapping[str, int] | None = None,
+    rank_order: Sequence[str] | str | None = None,
     max_items: int = LATEST_MAX_GAMES,
     channel_id: str | int | None = None,
 ) -> discord.Embed:
@@ -912,6 +1022,10 @@ def format_discord_latest(
         games,
         total=total,
         store_slug=store_slug,
+        category=category,
+        classifications=classifications,
+        hidden_category_counts=hidden_category_counts,
+        rank_order=rank_order,
         max_items=max_items,
         max_embeds=1,
         channel_id=channel_id,
@@ -1035,6 +1149,10 @@ def format_telegram_catalog_reply(
     total: int,
     *,
     store_slug: str | None,
+    category: str | None = None,
+    classifications: Mapping[int, OfferClassification] | None = None,
+    hidden_category_counts: Mapping[str, int] | None = None,
+    rank_order: Sequence[str] | str | None = None,
     max_items: int = TELEGRAM_LIST_DEFAULT_MAX_ITEMS,
     channel_id: str | None = None,
     channel_url: str | None = None,
@@ -1044,6 +1162,10 @@ def format_telegram_catalog_reply(
         games,
         total=total,
         store_slug=store_slug,
+        category=category,
+        classifications=classifications,
+        hidden_category_counts=hidden_category_counts,
+        rank_order=rank_order,
         max_items=max_items,
         channel_id=channel_id,
         channel_url=channel_url,
@@ -1055,18 +1177,31 @@ def format_discord_catalog_reply(
     total: int,
     *,
     store_slug: str | None,
+    category: str | None = None,
+    classifications: Mapping[int, OfferClassification] | None = None,
+    hidden_category_counts: Mapping[str, int] | None = None,
+    rank_order: Sequence[str] | str | None = None,
     channel_id: str | int | None = None,
 ) -> str:
     """Format a deterministic catalog listing for Discord /ask within 1950 chars."""
     pointer = resolve_discord_channel_pointer(channel_id)
     if total <= 0 or not games:
-        empty_text = catalog_zero_match_message(store_slug)
+        empty_text = catalog_zero_match_message(store_slug, category=category)
         desc = f"{empty_text}\n\n{pointer}" if pointer else empty_text
         return f"{desc}\n\n{TEMPLATE_DISCLAIMER}"
 
     selected = list(games)[:LATEST_MAX_GAMES]
-    header = f"**{escape_discord_text(catalog_header(total, store_slug))}**"
+    header = f"**{escape_discord_text(catalog_header(total, store_slug, category=category))}**"
     more = catalog_more_line(total, len(selected), store_slug)
+    also = (
+        format_also_available_note(
+            hidden_category_counts,
+            store_slug=store_slug,
+            rank_order=rank_order,
+        )
+        if not category
+        else None
+    )
 
     def _build_body(snippet_cap: int) -> tuple[str, bool]:
         blocks: list[str] = []
@@ -1076,14 +1211,20 @@ def format_discord_catalog_reply(
                 sanitize_untrusted_field(game.title or "Free PC Game", max_chars=255)
                 or "Free PC Game"
             )
-            item_value, item_used_ai = _format_discord_list_item_value(game, snippet_cap=snippet_cap)
+            cls = classifications.get(game.id) if classifications is not None else None
+            item_value, item_used_ai = _format_discord_list_item_value(
+                game,
+                snippet_cap=snippet_cap,
+                classification=cls,
+            )
             if item_used_ai:
                 has_ai_summary = True
             short_title = escape_discord_text(_truncate_plain(title, 80))
             blocks.append(f"**{idx}. {short_title}**\n{item_value}")
         parts = [header, "\n\n".join(blocks)]
-        if more:
-            parts.append(escape_discord_text(more))
+        tail_notes = "\n".join(escape_discord_text(seg) for seg in (more, also) if seg)
+        if tail_notes:
+            parts.append(tail_notes)
         if pointer:
             parts.append(pointer)
         return "\n\n".join(parts), has_ai_summary

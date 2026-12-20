@@ -62,6 +62,69 @@ CATEGORY_PLURALS: dict[str, str] = {
     "unclassified_game": "other games",
 }
 
+CATEGORY_SINGULARS: dict[str, str] = {
+    "full_game_store": "full game",
+    "store_content": "DLC/pack",
+    "full_game_key": "key",
+    "early_access": "early access",
+    "playtest_beta": "playtest/beta",
+    "trial_temporary": "trial",
+    "unclassified_game": "other game",
+}
+
+CATEGORY_COMMAND_HINTS: dict[str, str] = {
+    "full_game_store": "games",
+    "full_game_key": "keys",
+    "store_content": "dlc",
+    "early_access": "early access",
+    "playtest_beta": "playtests",
+    "trial_temporary": "trials",
+    "unclassified_game": "other",
+}
+
+_CATEGORY_WORD_MAP: dict[str, OfferCategory] = {
+    "full game": "full_game_store",
+    "full games": "full_game_store",
+    "full_game_store": "full_game_store",
+    "key": "full_game_key",
+    "keys": "full_game_key",
+    "full_game_key": "full_game_key",
+    "dlc": "store_content",
+    "dlcs": "store_content",
+    "addon": "store_content",
+    "addons": "store_content",
+    "add-on": "store_content",
+    "add-ons": "store_content",
+    "expansion": "store_content",
+    "expansions": "store_content",
+    "loot": "store_content",
+    "bonus": "store_content",
+    "bonus code": "store_content",
+    "bonus codes": "store_content",
+    "pack": "store_content",
+    "packs": "store_content",
+    "store_content": "store_content",
+    "early": "early_access",
+    "early access": "early_access",
+    "early_access": "early_access",
+    "playtest": "playtest_beta",
+    "playtests": "playtest_beta",
+    "beta": "playtest_beta",
+    "betas": "playtest_beta",
+    "alpha": "playtest_beta",
+    "alphas": "playtest_beta",
+    "playtest_beta": "playtest_beta",
+    "playtests/betas": "playtest_beta",
+    "trial": "trial_temporary",
+    "trials": "trial_temporary",
+    "demo": "trial_temporary",
+    "demos": "trial_temporary",
+    "weekend": "trial_temporary",
+    "free weekend": "trial_temporary",
+    "trial_temporary": "trial_temporary",
+    "unclassified_game": "unclassified_game",
+}
+
 _KNOWN_GAME_STORE_SLUGS: frozenset[str] = frozenset(
     {
         "epic",
@@ -498,6 +561,48 @@ def parse_store_tiebreak(raw: str | Sequence[str] | None) -> tuple[str, ...]:
     return tuple(seen)
 
 
+def resolve_category_word(raw: str | None) -> OfferCategory | None:
+    """Map a user-typed category keyword (e.g. 'playtests', 'dlc', 'keys') to a category."""
+    if not raw:
+        return None
+    norm = re.sub(r"\s+", " ", raw.strip().lower())
+    return _CATEGORY_WORD_MAP.get(norm)
+
+
+def format_also_available_note(
+    hidden_counts: Mapping[str, int] | None,
+    *,
+    store_slug: str | None = None,
+    rank_order: Sequence[str] | str | None = None,
+) -> str | None:
+    """Build a concise footer note summarizing hidden categories past the list cap."""
+    if not hidden_counts:
+        return None
+    order_tuple = parse_offer_rank_order(rank_order)
+    ordered_cats = [cat for cat in order_tuple if hidden_counts.get(cat, 0) > 0]
+    for cat, count in hidden_counts.items():
+        if count > 0 and cat not in ordered_cats:
+            ordered_cats.append(cat)
+    if not ordered_cats:
+        return None
+
+    segments: list[str] = []
+    for cat in ordered_cats:
+        count = hidden_counts[cat]
+        noun = CATEGORY_SINGULARS.get(cat, "item") if count == 1 else CATEGORY_PLURALS.get(cat, "items")
+        segments.append(f"{count} {noun}")
+
+    hint_cat = next(
+        (cat for cat in ordered_cats if cat not in {"full_game_store", "unclassified_game"}),
+        None,
+    )
+    if hint_cat:
+        hint_word = CATEGORY_COMMAND_HINTS.get(hint_cat, hint_cat)
+        cmd = f"/latest {store_slug} {hint_word}" if store_slug else f"/latest {hint_word}"
+        return f"Also available: {', '.join(segments)} (try {cmd})."
+    return f"Also available: {', '.join(segments)}."
+
+
 def _safe_epoch_seconds(value: datetime | None, *, fallback: float = 0.0) -> float:
     if value is None:
         return fallback
@@ -536,10 +641,10 @@ def rank_offers(
     tiebreak_map = {slug: idx for idx, slug in enumerate(tiebreak_tuple)}
 
     eff_mode = (mode or DEFAULT_LIST_SORT_MODE).strip().lower()
-    if eff_mode not in {"ending_soon_then_newest", "newest", "ending"}:
+    if eff_mode not in {"ending_soon_then_newest", "newest", "pure_newest", "ending"}:
         raise ValueError(
             f"Unsupported list sort mode '{mode}'. "
-            "Allowed: ending_soon_then_newest, newest, ending."
+            "Allowed: ending_soon_then_newest, newest, pure_newest, ending."
         )
     eff_within = (order_within_rank or "time").strip().lower()
     if eff_within not in VALID_LIST_ORDER_WITHIN_RANK:
@@ -603,6 +708,9 @@ def rank_offers(
             if eff_within == "store_then_time":
                 return (item.rank_index, store_rank, -listed_ts, -game_id)
             return (item.rank_index, -listed_ts, store_rank, -game_id)
+
+        if eff_mode == "pure_newest":
+            return (-listed_ts, item.rank_index, store_rank, -game_id)
 
         if eff_mode == "ending":
             has_end = end_dt is not None

@@ -143,6 +143,35 @@ def _safe_title(game: Game) -> str:
     return cleaned or "This giveaway"
 
 
+def build_list_template_summary(
+    game: Game,
+    *,
+    category: str = "full_game_store",
+    needs_base_game: bool = False,
+) -> str:
+    """Concise list-view fallback summary that omits price and end date shown on the line."""
+    store_name = resolve_display_store_name(game.store, game.title)
+    if category == "full_game_key":
+        text = f"Free {store_name} key giveaway — see claim instructions on the official page."
+    elif category == "store_content":
+        if needs_base_game:
+            text = f"Free DLC or in-game content on {store_name} (base game required)."
+        else:
+            text = f"Free DLC, bonus code, or in-game content on {store_name}."
+    elif category == "early_access":
+        text = f"Early access build available on {store_name}."
+    elif category == "playtest_beta":
+        text = f"Playtest or beta access on {store_name}."
+    elif category == "trial_temporary":
+        text = f"Temporary free trial, weekend, or demo on {store_name}."
+    else:
+        text = f"Free PC game available to claim on {store_name}."
+    genres = [g for g in (game.genres or []) if isinstance(g, str) and g.strip()][:3]
+    if genres:
+        text += f" Genres: {', '.join(genres)}."
+    return text
+
+
 def build_fallback_summary(game: Game) -> GameSummaryOutput:
     """Deterministic one-sentence summary from structured metadata only."""
     title = _safe_title(game)

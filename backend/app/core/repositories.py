@@ -414,7 +414,7 @@ class GameRepository:
             eff_mode = eff_settings.list_sort_mode
             eff_within = eff_settings.list_order_within_rank
         elif sort_norm == "newest":
-            eff_mode = "newest"
+            eff_mode = "pure_newest"
             eff_within = "time"
         elif sort_norm == "ending":
             eff_mode = "ending"

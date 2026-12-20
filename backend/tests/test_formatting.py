@@ -348,11 +348,11 @@ def test_discord_game_list_shortens_first_then_splits_to_two_embeds() -> None:
         long_games,
         total=8,
         store_slug="steam",
-        embed_budget=750,
+        embed_budget=850,
     )
     assert len(split_embeds) == 2
     for emb in split_embeds:
-        assert len(emb) <= 750
+        assert len(emb) <= 850
     all_fields = [f for emb in split_embeds for f in emb.fields if f.name != "\u200b"]
     assert len(all_fields) == 5
     assert split_embeds[0].footer.text is None
@@ -453,11 +453,11 @@ def test_discord_list_item_format_handles_missing_worth_platform_and_end_date() 
     assert "\\_Edition\\_" in (fields[0].name or "")
     assert "@\u200beveryone" in (fields[0].name or "")
 
-    assert fields[0].value.splitlines()[0] == "**Steam** · $19.99 · Ends December 20, 2026 18:00 UTC"
-    assert fields[1].value.splitlines()[0] == "**Steam** · Ends December 21, 2026 18:00 UTC"
-    assert fields[2].value.splitlines()[0] == "**Steam** · $9.99 · Ends December 22, 2026 18:00 UTC"
-    assert fields[3].value.splitlines()[0] == "**Steam** · $4.99"
-    assert fields[4].value.splitlines()[0] == "**Steam**"
+    assert fields[0].value.splitlines()[0] == "Full game · **Steam** · $19.99 · Ends December 20, 2026 18:00 UTC"
+    assert fields[1].value.splitlines()[0] == "Full game · **Steam** · Ends December 21, 2026 18:00 UTC"
+    assert fields[2].value.splitlines()[0] == "Full game · **Steam** · $9.99 · Ends December 22, 2026 18:00 UTC"
+    assert fields[3].value.splitlines()[0] == "Full game · **Steam** · $4.99"
+    assert fields[4].value.splitlines()[0] == "Full game · **Steam**"
 
     for field in fields:
         val = field.value or ""
@@ -630,9 +630,10 @@ def test_store_display_derivation_and_redundant_platform_suppression() -> None:
     assert "Giveaway</b> — PC" not in tg_list
 
     dc_list = format_discord_latest([stove, wot_redundant])
-    assert dc_list.fields[0].value.splitlines()[0] == "**Stove** · $2.99"
+    assert dc_list.fields[0].value.splitlines()[0] == "Full game · **Stove** · $2.99"
     wot_lines = dc_list.fields[1].value.splitlines()
-    assert len(wot_lines) == 2
+    assert wot_lines[0] == "DLC"
+    assert len(wot_lines) == 3
     assert "**PC**" not in dc_list.fields[1].value
     assert dc_list.fields[1].value.splitlines()[-1] == (
         "[Claim Now](https://www.gamerpower.com/world-of-tanks-holiday-ops-bonus-code-giveaway) "

@@ -370,17 +370,26 @@ class GroundedQA:
             )
 
         if (catalog_intent := detect_catalog_intent(q, game_scoped=game_id is not None)) is not None:
-            catalog_games, total = GameRepository.list_games(
+            page = GameRepository.list_ranked_games(
                 session,
                 store=catalog_intent.store_slug,
-                active_only=True,
+                category=catalog_intent.category,
+                sort="best",
                 limit=CATALOG_LIST_LIMIT,
+                settings=self._settings,
             )
-            if total == 0:
+            catalog_games = [item.game for item in page.items]
+            classifications = {item.game.id: item.classification for item in page.items}
+            if page.total == 0:
                 text = (
                     NO_CONTEXT_MESSAGE
-                    if catalog_intent.store_slug is None
-                    else build_plain_catalog_reply([], 0, store_slug=catalog_intent.store_slug)
+                    if (catalog_intent.store_slug is None and catalog_intent.category is None)
+                    else build_plain_catalog_reply(
+                        [],
+                        0,
+                        store_slug=catalog_intent.store_slug,
+                        category=catalog_intent.category,
+                    )
                 )
                 return self._finish(
                     session,
@@ -398,8 +407,14 @@ class GroundedQA:
                 started=started,
                 text=build_plain_catalog_reply(
                     catalog_games,
-                    total,
+                    page.total,
                     store_slug=catalog_intent.store_slug,
+                    category=catalog_intent.category,
+                    classifications=classifications,
+                    hidden_category_counts=(
+                        page.hidden_category_counts if not catalog_intent.category else None
+                    ),
+                    rank_order=self._settings.offer_rank_order_list,
                 ),
                 status="answered",
                 is_fallback=True,
