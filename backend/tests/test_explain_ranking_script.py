@@ -72,6 +72,17 @@ def test_explain_ranking_cli_prints_caps_order_fallback_count_and_no_secrets(tmp
             claim_url="https://www.gamerpower.com/open/zero-king-beta",
             first_seen=now,
         )
+        make_game(
+            session,
+            id=9,
+            title="Epic Extras (Epic Games) Giveaway",
+            normalized_title="epic extras",
+            store="epic",
+            source="gamerpower",
+            source_id="3890",
+            claim_url="https://www.gamerpower.com/open/epic-extras",
+            first_seen=now - timedelta(hours=2),
+        )
         AuditLogRepository.record(
             session,
             event_type="reconcile.source_snapshot",
@@ -79,9 +90,9 @@ def test_explain_ranking_cli_prints_caps_order_fallback_count_and_no_secrets(tmp
             message="snapshot",
             details={
                 "source": "gamerpower",
-                "active_count": 8,
-                "confirmed_game_ids": [1, 2, 3, 4, 5, 6, 7, 8],
-                "entry_types_by_id": {"201": "Game", "202": "DLC"},
+                "active_count": 9,
+                "confirmed_game_ids": [1, 2, 3, 4, 5, 6, 7, 8, 9],
+                "entry_types_by_id": {"201": "Game", "202": "DLC", "3890": "DLC"},
                 "entry_published_by_id": {"201": (now - timedelta(days=2)).isoformat()},
             },
         )
@@ -98,8 +109,9 @@ def test_explain_ranking_cli_prints_caps_order_fallback_count_and_no_secrets(tmp
     assert proc.returncode == 0, proc.stdout + proc.stderr
     out = proc.stdout
     assert f"OFFER_RANK_ORDER: {','.join(DEFAULT_OFFER_RANK_ORDER)}" in out
-    assert "=== /latest (all stores) (total=8) ===" in out
-    assert "Fallback listed_time (first_seen): 7/8" in out
+    assert "=== /latest (all stores) (total=9) ===" in out
+    assert "Fallback listed_time (first_seen): 8/9" in out
+    assert "Classifier disagreements (API vs heuristic): 1 (ids: 9)" in out
     assert "(api_published)" in out
     assert "--- Discord cap (5) ---" in out
     assert "--- Telegram cap (6) ---" in out

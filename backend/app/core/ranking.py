@@ -219,17 +219,45 @@ _DIRECT_STORE_DESC_RE = re.compile(
 )
 
 _classifier_disagreement_count = 0
+_logged_disagreement_keys: set[int | tuple[str, str]] = set()
 
 
 def get_classifier_disagreement_count() -> int:
-    """Return process-wide count of API-type vs heuristic classifier disagreements."""
+    """Return process-wide count of unique API-type vs heuristic classifier disagreements."""
     return _classifier_disagreement_count
 
 
 def reset_classifier_disagreement_count() -> None:
-    """Reset the process-wide classifier disagreement counter (for deterministic tests)."""
+    """Reset process-wide disagreement counter and logged-ID dedup set (for tests)."""
     global _classifier_disagreement_count
     _classifier_disagreement_count = 0
+    _logged_disagreement_keys.clear()
+
+
+def _record_disagreement(
+    game: Game,
+    *,
+    raw_api: str,
+    assigned: str,
+    heuristic_cat: str,
+    detail: str = "",
+) -> None:
+    """Log classifier_disagreement at INFO once per game ID per process (DEBUG on repeats)."""
+    global _classifier_disagreement_count
+    game_id = getattr(game, "id", None)
+    key: int | tuple[str, str] = (
+        int(game_id) if game_id is not None else ((game.title or "").strip(), raw_api.lower())
+    )
+    suffix = f" ({detail})" if detail else ""
+    msg = (
+        "classifier_disagreement: game_id=%s title=%r api_type=%r assigned=%s heuristic=%s%s"
+    )
+    if key not in _logged_disagreement_keys:
+        _logged_disagreement_keys.add(key)
+        _classifier_disagreement_count += 1
+        logger.info(msg, game_id, game.title, raw_api, assigned, heuristic_cat, suffix)
+    else:
+        logger.debug(msg, game_id, game.title, raw_api, assigned, heuristic_cat, suffix)
 
 
 @dataclass(frozen=True)
@@ -430,22 +458,19 @@ def classify_offer(
     api_type: str | None = None,
 ) -> OfferClassification:
     """Classify a giveaway using stored API type first, falling back to title/text heuristics."""
-    global _classifier_disagreement_count
     heuristic = classify_offer_heuristic(game)
     raw_api = (api_type or "").strip() or None
 
     # GamerPower self-promotions & browser extensions stay excluded even if mis-tagged upstream.
     if heuristic.category == "non_game":
         disagreed = raw_api is not None and raw_api.lower() != "other"
-        if disagreed:
-            _classifier_disagreement_count += 1
-            logger.info(
-                "classifier_disagreement: game_id=%s title=%r api_type=%r -> "
-                "non_game override vs heuristic=non_game (%s)",
-                getattr(game, "id", None),
-                game.title,
-                raw_api,
-                heuristic.reason,
+        if disagreed and raw_api is not None:
+            _record_disagreement(
+                game,
+                raw_api=raw_api,
+                assigned="non_game",
+                heuristic_cat="non_game",
+                detail=f"non_game override: {heuristic.reason}",
             )
         return OfferClassification(
             category="non_game",
@@ -462,15 +487,11 @@ def classify_offer(
         if mapped is not None:
             category, reason, disagreed = mapped
             if disagreed:
-                _classifier_disagreement_count += 1
-                logger.info(
-                    "classifier_disagreement: game_id=%s title=%r api_type=%r "
-                    "assigned=%s heuristic=%s",
-                    getattr(game, "id", None),
-                    game.title,
-                    raw_api,
-                    category,
-                    heuristic.category,
+                _record_disagreement(
+                    game,
+                    raw_api=raw_api,
+                    assigned=category,
+                    heuristic_cat=heuristic.category,
                 )
             return OfferClassification(
                 category=category,

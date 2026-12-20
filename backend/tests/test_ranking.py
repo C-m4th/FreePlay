@@ -223,6 +223,17 @@ def test_api_type_is_primary_and_logs_disagreements(caplog: pytest.LogCaptureFix
     assert get_classifier_disagreement_count() == 1
     assert "classifier_disagreement" in caplog.text
 
+    # Repeated classification of the same game_id logs INFO once; repeats stay DEBUG only
+    with caplog.at_level(logging.DEBUG, logger="freeplay.core.ranking"):
+        caplog.clear()
+        classify_offer(plain_dlc, api_type="DLC")
+        classify_offer(plain_dlc, api_type="DLC")
+    info_msgs = [rec for rec in caplog.records if rec.levelno == logging.INFO and "classifier_disagreement" in rec.message]
+    debug_msgs = [rec for rec in caplog.records if rec.levelno == logging.DEBUG and "classifier_disagreement" in rec.message]
+    assert len(info_msgs) == 0
+    assert len(debug_msgs) == 2
+    assert get_classifier_disagreement_count() == 1
+
     # GamerPower self-promo marked Beta/Game by API still resolves as excluded non_game
     dungeonloot = _game(
         gid=102,
