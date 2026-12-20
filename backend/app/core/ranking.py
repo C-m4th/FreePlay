@@ -27,15 +27,18 @@ OfferCategory = Literal[
 
 DEFAULT_OFFER_RANK_ORDER: tuple[str, ...] = (
     "full_game_store",
-    "store_content",
     "full_game_key",
+    "store_content",
     "early_access",
     "playtest_beta",
     "trial_temporary",
     "unclassified_game",
 )
 RANKABLE_CATEGORIES: frozenset[str] = frozenset(DEFAULT_OFFER_RANK_ORDER)
+DEFAULT_LIST_SORT_MODE = "newest"
 VALID_LIST_SORT_MODES: frozenset[str] = frozenset({"ending_soon_then_newest", "newest"})
+DEFAULT_LIST_STORE_TIEBREAK: tuple[str, ...] = ("steam", "epic", "gog", "other")
+VALID_LIST_ORDER_WITHIN_RANK: frozenset[str] = frozenset({"time", "store_then_time"})
 ENDING_SOON_WINDOW_HOURS = 48
 
 CATEGORY_LABELS: dict[str, str] = {
@@ -124,7 +127,7 @@ _STORE_CONTENT_TITLE_RE = re.compile(
 )
 _STORE_CONTENT_DESC_RE = re.compile(
     r"\(dlc\)|\bdlc\s+content\b|\bthis\s+dlc\b|"
-    r"\bin-game\s+(?:loot|item|gear|outfits?|currency|reward)\b|"
+    r"\bin-game\s+(?:loot|item|gear|outfits?|currency|reward|goodies)\b|"
     r"\bbonus\s+code\b|\bholiday\s+ops\b",
     re.IGNORECASE,
 )
@@ -187,7 +190,7 @@ class OfferClassification:
     def short_label(self) -> str:
         """Compact display badge for list items (adds base-game hint when needed)."""
         if self.category == "store_content" and self.needs_base_game:
-            return "DLC · needs base game"
+            return "DLC (needs base game)"
         return self.label
 
 
@@ -422,30 +425,74 @@ def classify_offer(
 
 
 def parse_offer_rank_order(raw: str | Sequence[str] | None) -> tuple[str, ...]:
-    """Parse and validate an OFFER_RANK_ORDER string or sequence."""
+    """Strictly parse and validate OFFER_RANK_ORDER (all 7 rankable categories exactly once)."""
     if raw is None:
         return DEFAULT_OFFER_RANK_ORDER
-    tokens = [part.strip() for part in raw.split(",")] if isinstance(raw, str) else [
-        str(part).strip() for part in raw
-    ]
+    tokens = (
+        [part.strip() for part in raw.split(",")]
+        if isinstance(raw, str)
+        else [str(part).strip() for part in raw]
+    )
     cleaned = [tok for tok in tokens if tok]
     if not cleaned:
-        return DEFAULT_OFFER_RANK_ORDER
+        raise ValueError(
+            "OFFER_RANK_ORDER must list all 7 categories exactly once: "
+            f"{', '.join(DEFAULT_OFFER_RANK_ORDER)}."
+        )
 
     seen: list[str] = []
+    duplicates: list[str] = []
+    unknown: list[str] = []
     for tok in cleaned:
         norm = tok.lower()
         if norm not in RANKABLE_CATEGORIES:
-            raise ValueError(
-                f"Invalid OFFER_RANK_ORDER category '{tok}'. "
-                f"Allowed: {', '.join(DEFAULT_OFFER_RANK_ORDER)}."
-            )
-        if norm not in seen:
+            unknown.append(tok)
+        elif norm in seen:
+            if norm not in duplicates:
+                duplicates.append(norm)
+        else:
             seen.append(norm)
 
-    for default_cat in DEFAULT_OFFER_RANK_ORDER:
-        if default_cat not in seen:
-            seen.append(default_cat)
+    if unknown:
+        raise ValueError(
+            f"Invalid OFFER_RANK_ORDER category {', '.join(repr(u) for u in unknown)}. "
+            f"Allowed (exactly once each): {', '.join(DEFAULT_OFFER_RANK_ORDER)}."
+        )
+    if duplicates:
+        raise ValueError(
+            f"Duplicate OFFER_RANK_ORDER category: {', '.join(duplicates)}. "
+            "Each of the 7 categories must appear exactly once."
+        )
+    missing = [cat for cat in DEFAULT_OFFER_RANK_ORDER if cat not in seen]
+    if missing:
+        raise ValueError(
+            f"OFFER_RANK_ORDER is missing categories: {', '.join(missing)}. "
+            "Each of the 7 categories must appear exactly once."
+        )
+    return tuple(seen)
+
+
+def parse_store_tiebreak(raw: str | Sequence[str] | None) -> tuple[str, ...]:
+    """Parse LIST_STORE_TIEBREAK into lowercase store slugs, deduplicated with 'other' fallback."""
+    if raw is None:
+        return DEFAULT_LIST_STORE_TIEBREAK
+    tokens = (
+        [part.strip().lower() for part in raw.split(",")]
+        if isinstance(raw, str)
+        else [str(part).strip().lower() for part in raw]
+    )
+    cleaned = [tok for tok in tokens if tok]
+    if not cleaned:
+        raise ValueError(
+            "LIST_STORE_TIEBREAK cannot be empty; "
+            f"default is '{','.join(DEFAULT_LIST_STORE_TIEBREAK)}'."
+        )
+    seen: list[str] = []
+    for tok in cleaned:
+        if tok not in seen:
+            seen.append(tok)
+    if "other" not in seen:
+        seen.append("other")
     return tuple(seen)
 
 

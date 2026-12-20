@@ -3,8 +3,8 @@
 > Updated by the agent at the end of every phase. Treat this file as the project's memory.
 
 ## Current status
-- Current phase: Phase 3 — **Step 8i Offer Classification & List Ranking (Commits 1–2/6 complete; awaiting dry-run review before `--apply` and Commits 3–6)**
-- Last completed gate: Phase 3 Steps 1–9 + Step 8h verified (`ceb91a6`, `372 passed`); Step 8i Commits 1–2 passing (**380 passed**, `ruff` 0 errors)
+- Current phase: Phase 3 — **Step 8i v3 Offer Classification & List Ranking (Commit 1a/7 complete; proceeding to Commit 1b)**
+- Last completed gate: Phase 3 Steps 1–9 + Step 8h verified (`ceb91a6`, `372 passed`); Step 8i v3 Commit 1a passing (**380 passed**, `ruff` 0 errors, `62/62` `.env.example` parity)
 - Last git tag: `phase-2-done` (`phase-3-done` deferred until Step 8h completes)
 
 ## Phase log
@@ -162,7 +162,8 @@
   - Step 8h-c3 (`1f2211b`): `ruff check` **0 errors** on `tests/test_stale_offer_e2e.py`; full offline suite **372 passed** (`38.46s`).
   - Step 8h-d (`ceb91a6`): full `pytest --cov=app` **`372 passed`** across `33` test files (`41.92s`, `89.6%` overall `app/` coverage: `app/ai` `92.7%`, `app/channels` `86.3%`, `app/broadcast` `92.9%`, `app/ingestion` `88.6%`, `app/api` `96.7%`); frozen `2026-12-23T12:00:00Z` (**`372 passed`**, `38.10s`) and `2027-01-15T12:00:00Z` (**`372 passed`**, `33.93s`); `ruff check` **0 errors** on all Step 8h code, scripts, and tests; `58/58` `.env.example` parity.
   - Step 8i-1 (`1c9150e`): `ruff check` **0 errors** on `ranking.py`, `config.py`, `reconciler.py`, `test_ranking.py`, `test_reconciler.py`; full offline suite **377 passed** (`39.82s`, `60/60` `.env.example` parity).
-  - Step 8i-2 (`feat(visibility)`): `ruff check` **0 errors** on `gamerpower.py`, `visibility.py`, `scripts/cleanup_non_games.py`, `test_games_api.py`, `test_sources.py`, `test_visibility.py`, `test_cleanup_non_games_script.py`; full offline suite **380 passed** (`43.63s`).
+  - Step 8i-2 (`bef427d`): `ruff check` **0 errors** on `gamerpower.py`, `visibility.py`, `scripts/cleanup_non_games.py`, `test_games_api.py`, `test_sources.py`, `test_visibility.py`, `test_cleanup_non_games_script.py`; full offline suite **380 passed** (`43.63s`).
+  - Step 8i-v3-1a (HEAD): swapped default `OFFER_RANK_ORDER` (`full_game_key` before `store_content`), strict all-7-once startup validation, added `LIST_STORE_TIEBREAK` / `LIST_ORDER_WITHIN_RANK` and default `LIST_SORT_MODE=newest`, updated `short_label` (`DLC (needs base game)`) and `in-game goodies` regex; `ruff check` **0 errors**; full offline suite **380 passed** (`24.29s`, `62/62` `.env.example` parity).
 - **Phase 3 Defence Notes (Architecture, Data Flow & 5 Examiner Q&As):**
   - *What Phase 3 built:* A pluggable `Channel` plugin architecture (`TelegramChannel`, `DiscordChannel`, coordinated by `ChannelManager`), a fault-isolated multi-channel `BroadcastDispatcher` with persistent `BroadcastLog` idempotency and bounded backoff, `AdminAlertService` failure alerting, targeted pre-broadcast AI enrichment, and zero-AI catalog/command parity across Telegram and Discord.
   - *Examiner Q1 — How does FreePlay guarantee one channel outage never stops other channels or causes duplicate alerts after a crash?* Each channel executes inside an isolated `try/except` in `BroadcastDispatcher`, and each `(game_id, channel_name)` outcome commits immediately to `BroadcastLog` where `"sent"` is strictly terminal (`record_outcome()` never overwrites `"sent"`) while an `asyncio.Lock` serializes concurrent sweeps.

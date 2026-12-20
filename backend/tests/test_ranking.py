@@ -7,11 +7,14 @@ import pytest
 
 from app.core.config import Settings
 from app.core.ranking import (
+    DEFAULT_LIST_SORT_MODE,
+    DEFAULT_LIST_STORE_TIEBREAK,
     DEFAULT_OFFER_RANK_ORDER,
     classify_offer,
     classify_offer_heuristic,
     get_classifier_disagreement_count,
     parse_offer_rank_order,
+    parse_store_tiebreak,
     rank_offers,
     reset_classifier_disagreement_count,
 )
@@ -175,6 +178,35 @@ def test_heuristic_classifies_real_titles_accurately() -> None:
         assert res.category == expected_cat, f"{game.title}: got {res.category}, expected {expected_cat}"
         assert res.needs_base_game is expected_base, f"{game.title}: needs_base_game mismatch"
 
+    # Real phrasing checks from live GamerPower entries
+    witcher_goodies = _game(
+        gid=20,
+        title="The Witcher 3 Digital Goodies Collection Giveaway",
+        store="gog",
+        description_raw="Claim free in-game goodies including wallpapers and soundtracks.",
+    )
+    res_goodies = classify_offer_heuristic(witcher_goodies)
+    assert res_goodies.category == "store_content"
+
+    train_sim_dlc = _game(
+        gid=21,
+        title="Train Simulator Classic Route Add-On DLC Giveaway",
+        store="steam",
+        description_raw="Claim this standalone pack — the base game is not required to play.",
+    )
+    res_not_req = classify_offer_heuristic(train_sim_dlc)
+    assert res_not_req.category == "store_content"
+    assert res_not_req.needs_base_game is False
+
+    base_req_dlc = _game(
+        gid=22,
+        title="3on3 FreeStyle Memory Pack DLC Giveaway",
+        store="steam",
+        description_raw="Please note the base game is required to enjoy this DLC content.",
+    )
+    res_req = classify_offer_heuristic(base_req_dlc)
+    assert res_req.short_label == "DLC (needs base game)"
+
 
 def test_api_type_is_primary_and_logs_disagreements(caplog: pytest.LogCaptureFixture) -> None:
     """API type takes precedence over heuristic (except non_game safety) and tracks disagreements."""
@@ -268,34 +300,66 @@ def test_rank_offers_orders_by_category_ending_soon_boost_and_modes(
 
     with caplog.at_level(logging.INFO, logger="freeplay.core.ranking"):
         ranked = rank_offers(all_games, now=now, mode="ending_soon_then_newest")
-    assert [r.game.id for r in ranked] == [5, 6, 4, 2, 3, 1, 8]
+    assert [r.game.id for r in ranked] == [5, 6, 2, 3, 4, 1, 8]
     assert "unclassified_game count=1" in caplog.text
 
     # In "newest" mode, within full_game_store newer (#6) beats ending-soon (#5)
     ranked_newest = rank_offers(all_games, now=now, mode="newest")
-    assert [r.game.id for r in ranked_newest] == [6, 5, 4, 3, 2, 1, 8]
+    assert [r.game.id for r in ranked_newest] == [6, 5, 3, 2, 4, 1, 8]
 
-    # Custom OFFER_RANK_ORDER moves full_game_key above store_content
+    # Previous OFFER_RANK_ORDER (store_content before full_game_key) reproduces the old ordering
+    old_order = (
+        "full_game_store,store_content,full_game_key,"
+        "early_access,playtest_beta,trial_temporary,unclassified_game"
+    )
     custom_order = rank_offers(
         all_games,
         now=now,
-        rank_order="full_game_store,full_game_key,store_content",
+        mode="ending_soon_then_newest",
+        rank_order=old_order,
     )
-    assert [r.game.id for r in custom_order][:4] == [5, 6, 2, 3]
+    assert [r.game.id for r in custom_order][:5] == [5, 6, 4, 2, 3]
 
 
-def test_settings_validates_offer_rank_order_and_list_sort_mode() -> None:
-    """Settings accepts valid ranking config, preserves partial rank order defaults, and rejects typos."""
+def test_settings_validates_offer_rank_order_and_list_settings() -> None:
+    """Settings defaults match v3 order and strictly reject invalid ranking configuration."""
+    defaults = Settings(_env_file=None)
+    assert defaults.offer_rank_order_list == DEFAULT_OFFER_RANK_ORDER
+    assert defaults.offer_rank_order_list.index("full_game_key") < (
+        defaults.offer_rank_order_list.index("store_content")
+    )
+    assert defaults.list_sort_mode == DEFAULT_LIST_SORT_MODE
+    assert defaults.list_store_tiebreak_list == DEFAULT_LIST_STORE_TIEBREAK
+    assert defaults.list_order_within_rank == "time"
+
+    reordered = (
+        "full_game_store,store_content,full_game_key,"
+        "early_access,playtest_beta,trial_temporary,unclassified_game"
+    )
     s = Settings(
         _env_file=None,
-        offer_rank_order="full_game_key,full_game_store",
-        list_sort_mode="NEWEST",
+        offer_rank_order=reordered,
+        list_sort_mode="ENDING_SOON_THEN_NEWEST",
+        list_store_tiebreak="GOG, Steam, steam",
+        list_order_within_rank="STORE_THEN_TIME",
     )
-    assert s.list_sort_mode == "newest"
-    assert s.offer_rank_order_list[:2] == ("full_game_key", "full_game_store")
-    assert s.offer_rank_order_list[2:] == DEFAULT_OFFER_RANK_ORDER[2:] or len(
-        s.offer_rank_order_list
-    ) == len(DEFAULT_OFFER_RANK_ORDER)
+    assert s.list_sort_mode == "ending_soon_then_newest"
+    assert s.list_order_within_rank == "store_then_time"
+    assert s.list_store_tiebreak_list == ("gog", "steam", "other")
+    assert s.offer_rank_order_list == tuple(reordered.split(","))
+
+    # Empty, partial (missing), duplicate, unknown, and non_game must all fail strictly
+    with pytest.raises(ValueError, match="OFFER_RANK_ORDER"):
+        parse_offer_rank_order("")
+
+    with pytest.raises(ValueError, match="missing"):
+        parse_offer_rank_order("full_game_key,full_game_store")
+
+    with pytest.raises(ValueError, match="Duplicate"):
+        parse_offer_rank_order(
+            "full_game_store,full_game_store,full_game_key,store_content,"
+            "early_access,playtest_beta,trial_temporary,unclassified_game"
+        )
 
     with pytest.raises(ValueError, match="OFFER_RANK_ORDER"):
         parse_offer_rank_order("full_game_store,not_a_category")
@@ -303,5 +367,14 @@ def test_settings_validates_offer_rank_order_and_list_sort_mode() -> None:
     with pytest.raises(ValueError, match="OFFER_RANK_ORDER"):
         parse_offer_rank_order("non_game")
 
+    with pytest.raises(ValueError, match="OFFER_RANK_ORDER"):
+        Settings(_env_file=None, offer_rank_order="full_game_store,full_game_key")
+
     with pytest.raises(ValueError, match="LIST_SORT_MODE"):
         Settings(_env_file=None, list_sort_mode="alphabetical")
+
+    with pytest.raises(ValueError, match="LIST_STORE_TIEBREAK"):
+        parse_store_tiebreak("   ")
+
+    with pytest.raises(ValueError, match="LIST_ORDER_WITHIN_RANK"):
+        Settings(_env_file=None, list_order_within_rank="random")

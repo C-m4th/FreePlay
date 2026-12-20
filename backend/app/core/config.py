@@ -6,8 +6,13 @@ from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.ranking import (
+    DEFAULT_LIST_SORT_MODE,
+    DEFAULT_LIST_STORE_TIEBREAK,
+    DEFAULT_OFFER_RANK_ORDER,
+    VALID_LIST_ORDER_WITHIN_RANK,
     VALID_LIST_SORT_MODES,
     parse_offer_rank_order,
+    parse_store_tiebreak,
 )
 
 DEFAULT_JWT_PLACEHOLDER = "CHANGE_ME_TO_A_LONG_RANDOM_HEX_SECRET"
@@ -103,11 +108,10 @@ class Settings(BaseSettings):
     admin_alert_cooldown_seconds: float = Field(default=900.0, ge=0.0, le=86400.0)
 
     # Offer classification & list ranking
-    offer_rank_order: str = (
-        "full_game_store,store_content,full_game_key,early_access,"
-        "playtest_beta,trial_temporary,unclassified_game"
-    )
-    list_sort_mode: str = "ending_soon_then_newest"
+    offer_rank_order: str = ",".join(DEFAULT_OFFER_RANK_ORDER)
+    list_sort_mode: str = DEFAULT_LIST_SORT_MODE
+    list_store_tiebreak: str = ",".join(DEFAULT_LIST_STORE_TIEBREAK)
+    list_order_within_rank: str = "time"
 
     # Extended channels (deferred until Core MVP is stable)
     enable_meta: bool = False
@@ -127,6 +131,11 @@ class Settings(BaseSettings):
     def offer_rank_order_list(self) -> tuple[str, ...]:
         """Parse configured OFFER_RANK_ORDER into validated canonical category names."""
         return parse_offer_rank_order(self.offer_rank_order)
+
+    @property
+    def list_store_tiebreak_list(self) -> tuple[str, ...]:
+        """Parse configured LIST_STORE_TIEBREAK into lowercase store slugs."""
+        return parse_store_tiebreak(self.list_store_tiebreak)
 
     @property
     def discord_guild_id_int(self) -> int | None:
@@ -172,13 +181,19 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_ranking_settings(self) -> "Settings":
-        """Validate OFFER_RANK_ORDER category names and LIST_SORT_MODE."""
+        """Validate OFFER_RANK_ORDER, LIST_SORT_MODE, LIST_STORE_TIEBREAK, and order mode."""
         parse_offer_rank_order(self.offer_rank_order)
+        parse_store_tiebreak(self.list_store_tiebreak)
         mode = self.list_sort_mode.strip().lower()
         if mode not in VALID_LIST_SORT_MODES:
             allowed = ", ".join(sorted(VALID_LIST_SORT_MODES))
             raise ValueError(f"LIST_SORT_MODE must be one of: {allowed}.")
         self.list_sort_mode = mode
+        within = self.list_order_within_rank.strip().lower()
+        if within not in VALID_LIST_ORDER_WITHIN_RANK:
+            allowed_within = ", ".join(sorted(VALID_LIST_ORDER_WITHIN_RANK))
+            raise ValueError(f"LIST_ORDER_WITHIN_RANK must be one of: {allowed_within}.")
+        self.list_order_within_rank = within
         return self
 
 
