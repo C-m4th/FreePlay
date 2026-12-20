@@ -281,7 +281,7 @@ def detect_needs_base_game(description_raw: str | None) -> bool:
 
 def classify_offer_heuristic(game: Game) -> OfferClassification:
     """Classify an offer strictly from stored title, description, store, and source fields."""
-    from app.ai.fallback import resolve_display_store_slug
+    from app.ai.fallback import has_xbox_title_tag, resolve_display_store_slug
 
     title = (game.title or "").strip()
     desc = (game.description_raw or "").strip()
@@ -353,12 +353,18 @@ def classify_offer_heuristic(game: Game) -> OfferClassification:
     display_store = resolve_display_store_slug(game.store, title)
     if (
         display_store in _KNOWN_GAME_STORE_SLUGS
+        or has_xbox_title_tag(title)
         or game.source == "cheapshark"
         or _DIRECT_STORE_DESC_RE.search(desc)
     ):
+        reason = (
+            "Microsoft Store (Xbox) PC giveaway"
+            if has_xbox_title_tag(title) and display_store not in _KNOWN_GAME_STORE_SLUGS
+            else f"Direct storefront giveaway ({display_store})"
+        )
         return OfferClassification(
             category="full_game_store",
-            reason=f"Direct storefront giveaway ({display_store})",
+            reason=reason,
             needs_base_game=False,
             signal_source="heuristic",
             heuristic_category="full_game_store",

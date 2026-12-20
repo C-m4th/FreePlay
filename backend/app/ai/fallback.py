@@ -85,6 +85,12 @@ _TITLE_STORE_SUFFIX_RE = re.compile(
     r"\s*[\)\]]",
     re.IGNORECASE,
 )
+_XBOX_TITLE_TAG_RE = re.compile(r"[\(\[]\s*xbox\s*[\)\]]", re.IGNORECASE)
+
+
+def has_xbox_title_tag(title: str | None) -> bool:
+    """Return True when title carries an explicit (Xbox) or [Xbox] storefront tag."""
+    return bool(title and _XBOX_TITLE_TAG_RE.search(title))
 
 
 def _suffix_token_to_slug(token: str) -> str | None:
@@ -120,7 +126,10 @@ def resolve_display_store_slug(store: str | None, title: str | None = None) -> s
 
 def resolve_display_store_name(store: str | None, title: str | None = None) -> str:
     """Return human-readable store label for alerts/lists without mutating stored Game.store."""
-    return store_display_name(resolve_display_store_slug(store, title))
+    slug = resolve_display_store_slug(store, title)
+    if (slug in GENERIC_DISPLAY_STORES or slug == "microsoft") and has_xbox_title_tag(title):
+        return "Microsoft Store (Xbox)"
+    return store_display_name(slug)
 
 
 def store_display_name(slug: str) -> str:
@@ -298,7 +307,9 @@ def _answer_catalog(question: str, games: list[Game]) -> QAAnswerOutput:
             selected = [
                 g
                 for g in games
-                if g.store == slug or resolve_display_store_slug(g.store, g.title) == slug
+                if g.store == slug
+                or resolve_display_store_slug(g.store, g.title) == slug
+                or (slug == "microsoft" and has_xbox_title_tag(g.title))
             ]
             if not selected:
                 return QAAnswerOutput(

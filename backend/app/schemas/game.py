@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, ConfigDict, computed_field
 
 from app.ai.disclaimer import disclaimer_for
+from app.ai.fallback import resolve_display_store_name
 from app.core.ranking import OfferClassification, RankedOffer, classify_offer
 
 if TYPE_CHECKING:
@@ -41,6 +42,12 @@ class GameRead(BaseModel):
     offer_category: str = "unclassified_game"
     offer_category_label: str = "Game"
     needs_base_game: bool = False
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def store_display(self) -> str:
+        """Human-readable display storefront label without mutating stored Game.store."""
+        return resolve_display_store_name(self.store, self.title)
 
     @computed_field  # type: ignore[prop-decorator]
     @property
