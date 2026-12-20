@@ -471,15 +471,16 @@ class DiscordChannel(Channel):
         """Query active games for an optional store slug and send Rich Embed list part(s)."""
         list_cap = self._settings.discord_list_max_items
         with session_scope(self._session_factory) as session:
-            games, total = GameRepository.list_games(
+            page = GameRepository.list_ranked_games(
                 session,
                 store=store_slug,
-                active_only=True,
+                sort="best",
                 limit=list_cap,
+                settings=self._settings,
             )
             embeds = format_discord_game_list_embeds(
-                games,
-                total=total,
+                [item.game for item in page.items],
+                total=page.total,
                 store_slug=store_slug,
                 max_items=list_cap,
                 channel_id=self._settings.discord_channel_id,

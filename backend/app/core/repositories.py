@@ -10,6 +10,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.ai.fallback import TITLE_DERIVABLE_STORES, resolve_display_store_slug
+from app.core.config import Settings, get_settings
+from app.core.ranking import RankedOffer, rank_offers
 from app.core.visibility import VisibilityContext
 from app.ingestion.base import NormalizedGame
 from app.ingestion.dedup import (
@@ -54,6 +56,17 @@ class UpsertResult:
     game: Game
     created: bool
     updated: bool
+
+
+@dataclass(frozen=True)
+class RankedGamePage:
+    """Ranked page of publicly visible giveaways with total and hidden category counts."""
+
+    items: list[RankedOffer]
+    total: int
+    category_counts: dict[str, int]
+    hidden_category_counts: dict[str, int]
+    visibility: VisibilityContext
 
 
 class GameRepository:
@@ -344,6 +357,108 @@ class GameRepository:
         return changed
 
     @staticmethod
+    def list_ranked_games(
+        session: Session,
+        *,
+        store: str | None = None,
+        category: str | None = None,
+        sort: str = "best",
+        limit: int = 50,
+        offset: int = 0,
+        now: datetime | None = None,
+        settings: Settings | None = None,
+    ) -> RankedGamePage:
+        """Return publicly visible games ranked by OFFER_RANK_ORDER, listed_time, and tie-breakers."""
+        eff_settings = settings if settings is not None else get_settings()
+        visibility = VisibilityContext.load(session, now=now)
+
+        conditions = [Game.status == "active"]
+        canonical_store: str | None = None
+        if store is not None and store.strip():
+            canonical_store = canonicalize_store_filter(store)
+
+        if canonical_store and canonical_store in TITLE_DERIVABLE_STORES:
+            conditions.append(
+                or_(
+                    Game.store == canonical_store,
+                    Game.store.in_(tuple(GENERIC_STORES)),
+                )
+            )
+            candidates = list(session.scalars(select(Game).where(*conditions)).all())
+            visible = [
+                row
+                for row in candidates
+                if (
+                    row.store == canonical_store
+                    or resolve_display_store_slug(row.store, row.title) == canonical_store
+                )
+                and visibility.is_visible(row)
+            ]
+        else:
+            if canonical_store:
+                conditions.append(Game.store == canonical_store)
+            candidates = list(session.scalars(select(Game).where(*conditions)).all())
+            visible = visibility.filter_games(candidates)
+
+        api_types: dict[int, str | None] = {}
+        listed_times: dict[int, datetime] = {}
+        listed_time_sources: dict[int, str] = {}
+        for row in visible:
+            api_types[row.id] = visibility.get_api_type(row)
+            listed_dt, listed_src = visibility.get_listed_time(row)
+            listed_times[row.id] = listed_dt
+            listed_time_sources[row.id] = listed_src
+
+        sort_norm = (sort or "best").strip().lower()
+        if sort_norm == "best":
+            eff_mode = eff_settings.list_sort_mode
+            eff_within = eff_settings.list_order_within_rank
+        elif sort_norm == "newest":
+            eff_mode = "newest"
+            eff_within = "time"
+        elif sort_norm == "ending":
+            eff_mode = "ending"
+            eff_within = "time"
+        else:
+            raise ValueError(f"Unsupported sort '{sort}'. Allowed: best, newest, ending.")
+
+        ranked = rank_offers(
+            visible,
+            now=visibility.now,
+            mode=eff_mode,
+            order_within_rank=eff_within,
+            store_tiebreak=eff_settings.list_store_tiebreak_list,
+            rank_order=eff_settings.offer_rank_order_list,
+            api_types=api_types,
+            listed_times=listed_times,
+            listed_time_sources=listed_time_sources,
+            exclude_non_games=True,
+        )
+
+        if category is not None and category.strip():
+            target_cat = category.strip().lower()
+            ranked = [item for item in ranked if item.classification.category == target_cat]
+
+        category_counts: dict[str, int] = {}
+        for item in ranked:
+            cat = item.classification.category
+            category_counts[cat] = category_counts.get(cat, 0) + 1
+
+        page_items = ranked[offset : offset + limit]
+        hidden_counts: dict[str, int] = {}
+        for item in ranked[offset + limit :]:
+            cat = item.classification.category
+            hidden_counts[cat] = hidden_counts.get(cat, 0) + 1
+
+        return RankedGamePage(
+            items=page_items,
+            total=len(ranked),
+            category_counts=category_counts,
+            hidden_category_counts=hidden_counts,
+            visibility=visibility,
+        )
+
+    @staticmethod
     def list_games(
         session: Session,
         *,
@@ -352,20 +467,27 @@ class GameRepository:
         limit: int = 50,
         offset: int = 0,
         now: datetime | None = None,
+        settings: Settings | None = None,
     ) -> tuple[list[Game], int]:
-        """List games filtered by store (and shared public visibility when active_only=True)."""
-        conditions = []
+        """List games filtered by store (ranked and visibility-checked when active_only=True)."""
         if active_only:
-            conditions.append(Game.status == "active")
+            page = GameRepository.list_ranked_games(
+                session,
+                store=store,
+                sort="best",
+                limit=limit,
+                offset=offset,
+                now=now,
+                settings=settings,
+            )
+            return [item.game for item in page.items], page.total
 
+        conditions = []
         canonical_store: str | None = None
         if store is not None and store.strip():
             canonical_store = canonicalize_store_filter(store)
 
-        visibility = VisibilityContext.load(session, now=now) if active_only else None
-
         if canonical_store and canonical_store in TITLE_DERIVABLE_STORES:
-            # Match both new normalized rows (store == slug) and older generic rows (pc/drm-free + suffix).
             conditions.append(
                 or_(
                     Game.store == canonical_store,
@@ -386,19 +508,11 @@ class GameRepository:
                     row.store == canonical_store
                     or resolve_display_store_slug(row.store, row.title) == canonical_store
                 )
-                and (visibility is None or visibility.is_visible(row))
             ]
-            total = len(matched)
-            return matched[offset : offset + limit], total
+            return matched[offset : offset + limit], len(matched)
 
         if canonical_store:
             conditions.append(Game.store == canonical_store)
-
-        if visibility is not None:
-            stmt = select(Game).where(*conditions).order_by(Game.first_seen.desc(), Game.id.desc())
-            visible = visibility.filter_games(list(session.scalars(stmt).all()))
-            total = len(visible)
-            return visible[offset : offset + limit], total
 
         count_stmt = select(func.count()).select_from(Game)
         items_stmt = select(Game)
@@ -421,17 +535,18 @@ class GameRepository:
         *,
         limit: int = 200,
         now: datetime | None = None,
+        settings: Settings | None = None,
     ) -> list[Game]:
-        """Return publicly visible active games newest-first (bounded) for AI catalog indexing."""
-        stmt = (
-            select(Game)
-            .where(Game.status == "active")
-            .order_by(Game.first_seen.desc(), Game.id.desc())
+        """Return publicly visible active games ordered by offer rank (for AI catalog indexing)."""
+        page = GameRepository.list_ranked_games(
+            session,
+            sort="best",
+            limit=limit,
+            offset=0,
+            now=now,
+            settings=settings,
         )
-        visible = VisibilityContext.load(session, now=now).filter_games(
-            list(session.scalars(stmt).all())
-        )
-        return visible[:limit]
+        return [item.game for item in page.items]
 
     @staticmethod
     def expire_ended_games(

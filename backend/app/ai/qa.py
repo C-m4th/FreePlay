@@ -418,9 +418,17 @@ class GroundedQA:
             detail_games = [game]
             catalog_index: list[dict[str, Any]] | None = None
         else:
-            all_active = GameRepository.list_all_active(session, limit=self.INDEX_LIMIT)
+            ranked_page = GameRepository.list_ranked_games(
+                session,
+                sort="best",
+                limit=self.INDEX_LIMIT,
+                offset=0,
+                settings=self._settings,
+            )
+            all_active = [item.game for item in ranked_page.items]
+            classifications = {item.game.id: item.classification for item in ranked_page.items}
             detail_games = _select_relevant_games(q, all_active, self.RELEVANT_DETAIL_LIMIT)
-            catalog_index = build_compact_game_index(all_active)
+            catalog_index = build_compact_game_index(all_active, classifications=classifications)
         game_ids = [g.id for g in detail_games]
 
         if classify_off_topic(q, [g.title for g in all_active], has_game=scoped):

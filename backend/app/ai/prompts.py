@@ -1,10 +1,12 @@
 """System instructions and prompt builders (untrusted data is always delimited)."""
 
 import json
+from collections.abc import Mapping
 from typing import Any
 
 from app.ai.fallback import format_end_date
 from app.ai.guardrails import MAX_DESCRIPTION_CHARS, sanitize_untrusted_text
+from app.core.ranking import OfferClassification, classify_offer
 from app.models.game import Game
 
 _COMMON_RULES = (
@@ -38,6 +40,9 @@ QA_SYSTEM_INSTRUCTION = (
     "Never claim a list is complete. Avoid words like 'only', 'both', or numeric counts "
     "(such as 'two' or '3') unless that exact count comes directly from "
     "<active_catalog_index>. "
+    "Entries in <active_catalog_index> are ordered best-first by offer category "
+    "(category and category_label show whether each item is a full game, key, DLC, "
+    "early access, playtest, or trial; mention this accurately when helpful). "
     "Set status to 'answered' only if the answer is fully supported by the provided context, "
     "and list the metadata field names you used in cited_fields. "
     "Set status to 'not_in_metadata' if the requested information is not present in the "
@@ -85,20 +90,32 @@ def build_summary_prompt(metadata: dict[str, Any]) -> str:
     )
 
 
-def build_compact_game_index(games: list[Game]) -> list[dict[str, Any]]:
-    """Build a compact index of all active games (id, title, store, worth, end_date)."""
+def build_compact_game_index(
+    games: list[Game],
+    *,
+    classifications: Mapping[int, OfferClassification] | None = None,
+) -> list[dict[str, Any]]:
+    """Build a compact ranked index of all active games with category metadata."""
     index: list[dict[str, Any]] = []
     for game in games:
         title, _flag = sanitize_untrusted_text(game.title or "", 255)
-        index.append(
-            {
-                "id": game.id,
-                "title": title,
-                "store": game.store,
-                "worth": game.worth,
-                "end_date": format_end_date(game.end_date),
-            }
-        )
+        cls = (
+            classifications.get(game.id)
+            if classifications is not None
+            else None
+        ) or classify_offer(game)
+        entry: dict[str, Any] = {
+            "id": game.id,
+            "title": title,
+            "store": game.store,
+            "worth": game.worth,
+            "end_date": format_end_date(game.end_date),
+            "category": cls.category,
+            "category_label": cls.short_label,
+        }
+        if cls.needs_base_game:
+            entry["needs_base_game"] = True
+        index.append(entry)
     return index
 
 
