@@ -309,10 +309,12 @@ class GameSummarizer:
         *,
         timeout_seconds: float | None = None,
     ) -> tuple[int, str | None]:
-        """Enrich only the specified active games within a bounded timeout.
+        """Enrich only the specified active games with a per-game bounded timeout.
 
         Already-enriched non-fallback games are skipped (0 Gemini calls). Active
         429 cooldown or missing configuration returns immediately without waiting.
+        A timeout or non-cooldown fault on one game falls back to template and
+        continues to the remaining games in the sweep.
         """
         ordered_ids = list(dict.fromkeys(int(gid) for gid in game_ids))
         if not ordered_ids or not self._client.is_configured or self._client.is_in_cooldown:
@@ -335,10 +337,7 @@ class GameSummarizer:
         if not target_ids:
             return 0, None
 
-        loop = asyncio.get_running_loop()
-        deadline = (
-            loop.time() + float(timeout_seconds) if timeout_seconds is not None else None
-        )
+        per_game_timeout = float(timeout_seconds) if timeout_seconds is not None else None
         enriched = 0
         last_error: str | None = None
 
@@ -346,12 +345,6 @@ class GameSummarizer:
             if self._client.is_in_cooldown:
                 last_error = f"cooldown_active:{self._client.cooldown_kind}"
                 break
-            remaining: float | None = None
-            if deadline is not None:
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    last_error = "enrichment_timeout"
-                    break
 
             with session_factory() as session:
                 try:
@@ -360,8 +353,8 @@ class GameSummarizer:
                         continue
                     coro = self.enrich_game(session, game)
                     result = (
-                        await asyncio.wait_for(coro, timeout=remaining)
-                        if remaining is not None
+                        await asyncio.wait_for(coro, timeout=per_game_timeout)
+                        if per_game_timeout is not None
                         else await coro
                     )
                     session.commit()
@@ -372,7 +365,7 @@ class GameSummarizer:
                         "Pre-broadcast AI enrichment timed out for game %d; using template.",
                         gid,
                     )
-                    break
+                    continue
                 except Exception as exc:  # noqa: BLE001 - broadcast never blocks on AI faults
                     session.rollback()
                     last_error = sanitize_error_message(exc, self._settings)
@@ -381,7 +374,9 @@ class GameSummarizer:
                         gid,
                         last_error,
                     )
-                    break
+                    if self._client.is_in_cooldown:
+                        break
+                    continue
 
                 if not result.is_fallback:
                     enriched += 1

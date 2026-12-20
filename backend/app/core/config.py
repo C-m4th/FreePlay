@@ -99,6 +99,7 @@ class Settings(BaseSettings):
     broadcast_max_age_hours: int = Field(default=48, ge=1, le=720)
     broadcast_max_per_sweep: int = Field(default=5, ge=1, le=100)
     broadcast_send_delay_seconds: float = Field(default=3.0, ge=0.0, le=60.0)
+    # Per-game timeout (seconds) for pre-broadcast AI summary enrichment
     broadcast_enrich_timeout_seconds: float = Field(default=10.0, gt=0.0, le=60.0)
     broadcast_max_retries: int = Field(default=3, ge=1, le=10)
     broadcast_max_total_attempts: int = Field(default=5, ge=1, le=50)

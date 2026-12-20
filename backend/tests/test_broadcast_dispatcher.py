@@ -778,3 +778,120 @@ async def test_pre_send_enrichment_timeout_failure_and_cooldown_fallback(
     assert rep_cd.sent_count == 1
     assert rep_cd.enriched_count == 0
     assert len(cd_sdk.calls) == calls_before  # 0 extra Gemini calls during cooldown!
+
+
+async def test_pre_send_enrichment_timeout_applies_per_game_not_per_sweep(
+    ai_settings: Settings,
+    db_engine: Engine,
+) -> None:
+    """5-game sweep enriches all 5/5 even when cumulative time exceeds single-game timeout."""
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    settings = ai_settings.model_copy(
+        update={
+            "enable_telegram": True,
+            "gemini_timeout_seconds": 5.0,
+            "broadcast_enrich_timeout_seconds": 0.12,
+            "broadcast_max_per_sweep": 5,
+            "broadcast_send_delay_seconds": 0.0,
+        }
+    )
+    session_factory = create_session_factory(db_engine)
+    game_ids = [
+        _insert_game(
+            session_factory,
+            title=f"Sweep Per-Game {idx}",
+            first_seen=now - timedelta(hours=6 - idx),
+        )
+        for idx in range(1, 6)
+    ]
+
+    async def _slow_ok(*_args, **_kwargs):
+        await asyncio.sleep(0.05)
+        return respond(VALID_SUMMARY_JSON)(*_args, **_kwargs)
+
+    # Cumulative ~0.25s exceeds broadcast_enrich_timeout_seconds=0.12s, yet each call finishes <0.12s.
+    sdk = FakeSDK(_slow_ok)
+    tg = _CapturingChannel("telegram")
+    dispatcher = BroadcastDispatcher(
+        ChannelManager([tg], settings),
+        session_factory,
+        settings,
+        gemini_client=GeminiClient(settings, sdk_client=sdk),
+        clock=lambda: now,
+    )
+
+    rep = await dispatcher.dispatch_pending()
+    assert rep.games_considered == 5
+    assert rep.enriched_count == 5
+    assert rep.sent_count == 5
+    assert rep.enrichment_error is None
+    assert len(sdk.calls) == 5
+    assert [g.id for g in tg.sent_games] == game_ids
+    assert all(g.ai_is_fallback is False and g.ai_summary for g in tg.sent_games)
+
+    # Middle game hanging times out cleanly while the 1st and 3rd still get AI summaries.
+    hang_ids = [
+        _insert_game(
+            session_factory,
+            title=f"Partial Hang {idx}",
+            first_seen=now - timedelta(minutes=30 - idx * 5),
+        )
+        for idx in range(1, 4)
+    ]
+    call_num = 0
+
+    async def _hang_second(*args, **kwargs):
+        nonlocal call_num
+        call_num += 1
+        if call_num == 2:
+            await asyncio.sleep(1.0)
+        return respond(VALID_SUMMARY_JSON)(*args, **kwargs)
+
+    tg2 = _CapturingChannel("telegram")
+    partial_disp = BroadcastDispatcher(
+        ChannelManager([tg2], settings),
+        session_factory,
+        settings,
+        gemini_client=GeminiClient(settings, sdk_client=FakeSDK(_hang_second)),
+        clock=lambda: now,
+    )
+    rep_partial = await broadcast_now(partial_disp, game_ids=hang_ids)
+    assert rep_partial.enriched_count == 2
+    assert rep_partial.sent_count == 3
+    assert rep_partial.enrichment_error == "enrichment_timeout"
+    by_id = {g.id: g for g in tg2.sent_games}
+    assert by_id[hang_ids[0]].ai_is_fallback is False and by_id[hang_ids[0]].ai_summary is not None
+    assert by_id[hang_ids[1]].ai_summary is None  # Timed out -> rolled back -> template rendered
+    assert by_id[hang_ids[2]].ai_is_fallback is False and by_id[hang_ids[2]].ai_summary is not None
+
+    # RPM limit & summary reserve still apply per sweep: 2 enriched, 3rd falls back cleanly.
+    rpm_settings = settings.model_copy(
+        update={
+            "broadcast_enrich_timeout_seconds": 5.0,
+            "gemini_max_rpm": 2,
+            "gemini_summary_reserved_rpm": 2,
+        }
+    )
+    rpm_ids = [
+        _insert_game(
+            session_factory,
+            title=f"RPM Limited {idx}",
+            first_seen=now - timedelta(minutes=10 - idx),
+        )
+        for idx in range(1, 4)
+    ]
+    rpm_sdk = FakeSDK(respond(VALID_SUMMARY_JSON))
+    tg3 = _CapturingChannel("telegram")
+    rpm_disp = BroadcastDispatcher(
+        ChannelManager([tg3], rpm_settings),
+        session_factory,
+        rpm_settings,
+        gemini_client=GeminiClient(rpm_settings, sdk_client=rpm_sdk),
+        clock=lambda: now,
+    )
+    rep_rpm = await broadcast_now(rpm_disp, game_ids=rpm_ids)
+    assert rep_rpm.enriched_count == 2
+    assert rep_rpm.sent_count == 3
+    assert len(rpm_sdk.calls) == 2
+    assert rep_rpm.enrichment_error is not None and "client_rpm_limit" in rep_rpm.enrichment_error
+    assert [g.ai_is_fallback for g in tg3.sent_games] == [False, False, True]
