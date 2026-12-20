@@ -150,6 +150,29 @@ def build_cases(g1_end_date: datetime | None = None) -> list[Case]:
         ["official store page"],
         forbid=["off-topic", "AI-assisted"],
     )
+
+    # 10 ranking & category-word cases from Step 8i v3 (0 Gemini calls expected).
+    cat_ok = {"answered", "not_in_metadata"}
+    for query in (
+        "show playtests",
+        "betas",
+        "dlc",
+        "keys",
+        "steam keys",
+        "epic dlc",
+        "free trials",
+        "early access",
+        "gog keys",
+        "steam playtests",
+    ):
+        add(
+            "ranking_category",
+            query,
+            None,
+            cat_ok,
+            ["no active"],
+            forbid=["off-topic", "AI-assisted"],
+        )
     return cases
 
 
