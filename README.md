@@ -173,10 +173,11 @@ Run all commands from `backend\` using a **single Uvicorn worker** (never `--wor
 
 ### Environment Variables Summary (`backend/.env.example`)
 
-All `54` configuration keys are documented with safe defaults/placeholders in [`backend/.env.example`](backend/.env.example):
+All `62` configuration keys are documented with safe defaults/placeholders in [`backend/.env.example`](backend/.env.example):
 - **App & Security:** `APP_NAME`, `APP_ENV`, `LOG_LEVEL`, `CORS_ORIGINS`, `DATABASE_URL` (SQLite default; MySQL URL commented), `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`, `JWT_SECRET_KEY`, `JWT_EXPIRE_MINUTES`, `CHAT_RATE_LIMIT_PER_MINUTE`.
 - **Gemini AI & Free-Tier Quotas:** `GEMINI_API_KEY`, `GEMINI_MODEL` (`gemini-3.5-flash-lite`), `GEMINI_TIMEOUT_SECONDS` (`8.0`), `GEMINI_MAX_RPM` (`12`), `GEMINI_SUMMARY_RESERVED_RPM` (`3`), `GEMINI_COOLDOWN_SECONDS` (`60`), `GEMINI_DAILY_COOLDOWN_SECONDS` (`600`).
-- **Ingestion & Scheduler:** `ENABLE_SCHEDULER`, `POLL_INTERVAL_MINUTES` (`30`), `EXPIRY_INTERVAL_MINUTES` (`15`), `HTTP_TIMEOUT_SECONDS` (`10.0`), `USER_AGENT`, `GAMERPOWER_BASE_URL`, `CHEAPSHARK_BASE_URL`, `RSS_FEEDS`.
+- **Ingestion, Reconciliation & Scheduler:** `ENABLE_SCHEDULER`, `POLL_INTERVAL_MINUTES` (`30`), `EXPIRY_INTERVAL_MINUTES` (`15`), `HTTP_TIMEOUT_SECONDS` (`10.0`), `USER_AGENT`, `GAMERPOWER_BASE_URL`, `CHEAPSHARK_BASE_URL`, `RSS_FEEDS`, `RECONCILE_MISS_THRESHOLD` (`2`), `RECONCILE_MIN_RATIO` (`0.5`), `RECONCILE_MAX_EXPIRE_RATIO` (`0.30`), `RECONCILE_MAX_EXPIRE_ABS` (`10`).
+- **Offer Classification & List Ranking (Step 8i v3):** `OFFER_RANK_ORDER` (default `full_game_store,full_game_key,store_content,early_access,playtest_beta,trial_temporary,unclassified_game`; all 7 categories must appear exactly once), `LIST_SORT_MODE` (`newest` default, or `ending_soon_then_newest`), `LIST_STORE_TIEBREAK` (`steam,epic,gog,other`, applied only when `listed_time` ties), `LIST_ORDER_WITHIN_RANK` (`time` default, or `store_then_time`). Lists and queries support category-word filters with zero new slash commands (e.g., `/latest playtests`, `/latest steam keys`, `"show playtests"`, `"dlc"`, `"keys"`, `"betas"`). Broadcast alert selection and order stay unchanged (only `non_game` exclusion applies).
 - **Telegram & Discord:** `ENABLE_TELEGRAM`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHANNEL_ID`, `TELEGRAM_CHANNEL_URL`, `TELEGRAM_ADMIN_CHAT_ID`, `TELEGRAM_CONNECT/READ/WRITE_TIMEOUT_SECONDS` (`15.0`), `TELEGRAM_LIST_MAX_ITEMS` (`6`), `TELEGRAM_SPLIT_PAUSE_SECONDS` (`0.4`); `ENABLE_DISCORD`, `DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`, `DISCORD_WEBHOOK_URL`, `DISCORD_GUILD_ID`, `DISCORD_LIST_MAX_ITEMS` (`5`).
 - **Broadcast & Admin Alerts:** `BROADCAST_INTERVAL_MINUTES` (`5`), `BROADCAST_MAX_AGE_HOURS` (`48`), `BROADCAST_MAX_PER_SWEEP` (`5`), `BROADCAST_SEND_DELAY_SECONDS` (`3.0`), `BROADCAST_ENRICH_TIMEOUT_SECONDS` (`10.0`), `BROADCAST_MAX_RETRIES` (`3`), `BROADCAST_MAX_TOTAL_ATTEMPTS` (`5`), `BROADCAST_RETRY_BASE_SECONDS` (`1.0`), `BROADCAST_RETRY_MAX_SECONDS` (`30.0`), `ADMIN_ALERT_FAILURE_THRESHOLD` (`3`), `ADMIN_ALERT_COOLDOWN_SECONDS` (`900`), plus `ENABLE_META=false` / `ENABLE_WHATSAPP=false` (deferred).
 
@@ -202,6 +203,16 @@ Run all backend/ops scripts from `backend\` with Uvicorn stopped before running 
 .\.venv\Scripts\python.exe ..\scripts\resummarize.py --flagged-dates
 .\.venv\Scripts\python.exe ..\scripts\resummarize.py --ids 18 --apply
 .\.venv\Scripts\python.exe ..\scripts\resummarize.py --ids 18 --apply --template-only
+
+# 5. Stale-offer & non-game cleanup CLIs (dry-run by default; --apply backs up DB first)
+.\.venv\Scripts\python.exe ..\scripts\expire_stale.py
+.\.venv\Scripts\python.exe ..\scripts\expire_stale.py --apply
+.\.venv\Scripts\python.exe ..\scripts\cleanup_non_games.py
+.\.venv\Scripts\python.exe ..\scripts\cleanup_non_games.py --apply
+
+# 6. Read-only offer ranking report (shows rank, category, listed_time source, Discord/Telegram cut lines)
+.\.venv\Scripts\python.exe ..\scripts\explain_ranking.py
+.\.venv\Scripts\python.exe ..\scripts\explain_ranking.py --store steam
 ```
 
 ### Known Limitations
