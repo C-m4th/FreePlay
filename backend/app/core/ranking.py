@@ -196,11 +196,13 @@ class OfferClassification:
 
 @dataclass(frozen=True)
 class RankedOffer:
-    """One ranked offer pairing a Game ORM row with its OfferClassification."""
+    """One ranked offer pairing a Game ORM row with its OfferClassification and listed_time."""
 
     game: Game
     classification: OfferClassification
     rank_index: int
+    listed_time: datetime | None = None
+    listed_time_source: str = "first_seen"
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -502,13 +504,26 @@ def _safe_epoch_seconds(value: datetime | None, *, fallback: float = 0.0) -> flo
     return _as_utc(value).timestamp()
 
 
+def _store_tiebreak_rank(game: Game, tiebreak_map: Mapping[str, int]) -> int:
+    """Return store tie-break rank using display store slug (falls back to 'other')."""
+    from app.ai.fallback import resolve_display_store_slug
+
+    slug = resolve_display_store_slug(game.store, game.title or "")
+    other_rank = tiebreak_map.get("other", len(tiebreak_map))
+    return tiebreak_map.get(slug, other_rank)
+
+
 def rank_offers(
     games: Sequence[Game],
     *,
     now: datetime | None = None,
-    mode: str = "ending_soon_then_newest",
+    mode: str = DEFAULT_LIST_SORT_MODE,
+    order_within_rank: str = "time",
+    store_tiebreak: Sequence[str] | str | None = None,
     rank_order: Sequence[str] | str | None = None,
     api_types: Mapping[int, str | None] | None = None,
+    listed_times: Mapping[int, datetime] | None = None,
+    listed_time_sources: Mapping[int, str] | None = None,
     exclude_non_games: bool = True,
     log_unclassified: bool = True,
 ) -> list[RankedOffer]:
@@ -517,12 +532,20 @@ def rank_offers(
     soon_cutoff = cutoff + timedelta(hours=ENDING_SOON_WINDOW_HOURS)
     order_tuple = parse_offer_rank_order(rank_order)
     order_map = {cat: idx for idx, cat in enumerate(order_tuple)}
+    tiebreak_tuple = parse_store_tiebreak(store_tiebreak)
+    tiebreak_map = {slug: idx for idx, slug in enumerate(tiebreak_tuple)}
 
-    eff_mode = (mode or "ending_soon_then_newest").strip().lower()
+    eff_mode = (mode or DEFAULT_LIST_SORT_MODE).strip().lower()
     if eff_mode not in {"ending_soon_then_newest", "newest", "ending"}:
         raise ValueError(
             f"Unsupported list sort mode '{mode}'. "
             "Allowed: ending_soon_then_newest, newest, ending."
+        )
+    eff_within = (order_within_rank or "time").strip().lower()
+    if eff_within not in VALID_LIST_ORDER_WITHIN_RANK:
+        allowed_within = ", ".join(sorted(VALID_LIST_ORDER_WITHIN_RANK))
+        raise ValueError(
+            f"Unsupported list order within rank '{order_within_rank}'. Allowed: {allowed_within}."
         )
 
     items: list[RankedOffer] = []
@@ -539,11 +562,26 @@ def rank_offers(
             rank_idx = order_map[classification.category]
             if classification.category == "unclassified_game":
                 unclassified_titles.append(game.title)
+
+        provided_listed = listed_times.get(game.id) if listed_times is not None else None
+        if provided_listed is not None:
+            listed_dt = _as_utc(provided_listed)
+            listed_src = (
+                listed_time_sources.get(game.id, "first_seen")
+                if listed_time_sources is not None
+                else "api_published"
+            )
+        else:
+            listed_dt = _as_utc(game.first_seen) if game.first_seen is not None else cutoff
+            listed_src = "first_seen"
+
         items.append(
             RankedOffer(
                 game=game,
                 classification=classification,
                 rank_index=rank_idx,
+                listed_time=listed_dt,
+                listed_time_source=listed_src,
             )
         )
 
@@ -556,26 +594,46 @@ def rank_offers(
 
     def _sort_key(item: RankedOffer) -> tuple[Any, ...]:
         game = item.game
-        first_seen_ts = _safe_epoch_seconds(game.first_seen, fallback=0.0)
+        listed_ts = _safe_epoch_seconds(item.listed_time, fallback=0.0)
+        store_rank = _store_tiebreak_rank(game, tiebreak_map)
         game_id = int(getattr(game, "id", 0) or 0)
         end_dt = _as_utc(game.end_date) if game.end_date is not None else None
 
         if eff_mode == "newest":
-            return (item.rank_index, -first_seen_ts, -game_id)
+            if eff_within == "store_then_time":
+                return (item.rank_index, store_rank, -listed_ts, -game_id)
+            return (item.rank_index, -listed_ts, store_rank, -game_id)
 
         if eff_mode == "ending":
             has_end = end_dt is not None
             end_ts = end_dt.timestamp() if end_dt is not None else float("inf")
-            return (0 if has_end else 1, end_ts, item.rank_index, -first_seen_ts, -game_id)
+            return (
+                0 if has_end else 1,
+                end_ts,
+                item.rank_index,
+                -listed_ts,
+                store_rank,
+                -game_id,
+            )
 
-        # Default: "ending_soon_then_newest" — active deadlines within 48h surface first within rank.
+        # "ending_soon_then_newest" — active deadlines within 48h surface first within rank.
         ending_soon = end_dt is not None and cutoff < end_dt <= soon_cutoff
         end_ts = end_dt.timestamp() if ending_soon and end_dt is not None else 0.0
+        if eff_within == "store_then_time":
+            return (
+                item.rank_index,
+                store_rank,
+                0 if ending_soon else 1,
+                end_ts,
+                -listed_ts,
+                -game_id,
+            )
         return (
             item.rank_index,
             0 if ending_soon else 1,
             end_ts,
-            -first_seen_ts,
+            -listed_ts,
+            store_rank,
             -game_id,
         )
 

@@ -378,3 +378,51 @@ def test_settings_validates_offer_rank_order_and_list_settings() -> None:
 
     with pytest.raises(ValueError, match="LIST_ORDER_WITHIN_RANK"):
         Settings(_env_file=None, list_order_within_rank="random")
+
+
+def test_rank_offers_orders_by_listed_time_store_tiebreak_and_within_rank_mode() -> None:
+    """Identical first_seen backlog sorts by UTC listed_time; equal times use LIST_STORE_TIEBREAK."""
+    shared_first_seen = utc_now().replace(microsecond=0)
+    older_pub = shared_first_seen - timedelta(days=5)
+    newer_pub = shared_first_seen - timedelta(days=1)
+
+    gog_newest = _game(gid=1, title="GOG Newest (GOG) Giveaway", store="gog", first_seen=shared_first_seen)
+    epic_tied = _game(gid=2, title="Epic Tied (Epic Games) Giveaway", store="epic", first_seen=shared_first_seen)
+    steam_tied = _game(gid=3, title="Steam Tied (Steam) Giveaway", store="steam", first_seen=shared_first_seen)
+    steam_oldest = _game(gid=4, title="Steam Oldest (Steam) Giveaway", store="steam", first_seen=shared_first_seen)
+
+    # Equivalent timestamps from GamerPower EST API and UTC RSS compare equal!
+    listed_times = {
+        1: newer_pub,
+        2: older_pub + timedelta(days=1),
+        3: older_pub + timedelta(days=1),
+        4: older_pub,
+    }
+    listed_sources = {1: "api_published", 2: "api_published", 3: "rss_pubdate", 4: "api_published"}
+
+    ranked_time = rank_offers(
+        [steam_oldest, epic_tied, gog_newest, steam_tied],
+        now=shared_first_seen,
+        mode="newest",
+        order_within_rank="time",
+        store_tiebreak="steam,epic,gog,other",
+        listed_times=listed_times,
+        listed_time_sources=listed_sources,
+    )
+    # Newest first (gog #1), then tie broken steam (#3) before epic (#2), then oldest (#4)
+    assert [r.game.id for r in ranked_time] == [1, 3, 2, 4]
+    assert ranked_time[0].listed_time == newer_pub
+    assert ranked_time[0].listed_time_source == "api_published"
+    assert ranked_time[1].listed_time_source == "rss_pubdate"
+
+    # store_then_time groups Steam (#3 then #4) -> Epic (#2) -> GOG (#1)
+    ranked_store = rank_offers(
+        [steam_oldest, epic_tied, gog_newest, steam_tied],
+        now=shared_first_seen,
+        mode="newest",
+        order_within_rank="store_then_time",
+        store_tiebreak="steam,epic,gog,other",
+        listed_times=listed_times,
+        listed_time_sources=listed_sources,
+    )
+    assert [r.game.id for r in ranked_store] == [3, 4, 2, 1]

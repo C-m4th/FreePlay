@@ -5,10 +5,11 @@ import html
 import logging
 import re
 import unicodedata
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import unquote, urlsplit, urlunsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.ingestion.base import NormalizedGame, RawGameItem
 
@@ -411,6 +412,55 @@ def normalize_url(url: str) -> str:
 
     query = "&".join(kept_params)
     return urlunsplit((scheme, netloc, path, query, ""))
+
+
+def _gamerpower_tz() -> tzinfo:
+    """Return America/New_York tzinfo (GamerPower API published_date zone), EST fallback."""
+    try:
+        return ZoneInfo("America/New_York")
+    except ZoneInfoNotFoundError:
+        return timezone(timedelta(hours=-5))
+
+
+def parse_published_date(
+    raw_value: str | datetime | None,
+    *,
+    naive_tz: tzinfo = UTC,
+) -> datetime | None:
+    """Parse API/RSS published timestamps into timezone-aware UTC datetimes."""
+    if raw_value is None:
+        return None
+    if isinstance(raw_value, datetime):
+        if raw_value.tzinfo is None:
+            return raw_value.replace(tzinfo=naive_tz).astimezone(UTC)
+        return raw_value.astimezone(UTC)
+
+    cleaned = str(raw_value).strip()
+    if cleaned.lower() in _END_DATE_SENTINELS:
+        return None
+
+    iso_candidate = f"{cleaned[:-1]}+00:00" if cleaned.endswith("Z") else cleaned
+    try:
+        parsed_iso = datetime.fromisoformat(iso_candidate)
+        if parsed_iso.tzinfo is None:
+            return parsed_iso.replace(tzinfo=naive_tz).astimezone(UTC)
+        return parsed_iso.astimezone(UTC)
+    except ValueError:
+        pass
+
+    try:
+        parsed_rfc = parsedate_to_datetime(cleaned)
+        if parsed_rfc.tzinfo is None:
+            return parsed_rfc.replace(tzinfo=naive_tz).astimezone(UTC)
+        return parsed_rfc.astimezone(UTC)
+    except (TypeError, ValueError):
+        logger.warning("Unable to parse published_date %r; treating as unknown.", raw_value)
+        return None
+
+
+def parse_gamerpower_published_date(raw_value: str | datetime | None) -> datetime | None:
+    """Parse GamerPower API published_date (verified US Eastern naive timestamp) to UTC."""
+    return parse_published_date(raw_value, naive_tz=_gamerpower_tz())
 
 
 def parse_end_date(raw_value: str | datetime | None) -> datetime | None:

@@ -6,6 +6,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -14,11 +15,14 @@ from app.core.ranking import classify_offer
 from app.ingestion.normalizer import (
     extract_gamerpower_slug,
     is_gamerpower_attributed_metadata,
+    normalize_url,
+    parse_published_date,
 )
 from app.models.audit_log import AuditLog
 from app.models.game import Game, utc_now
 
 _RECONCILE_SNAPSHOT_EVENT_TYPE = "reconcile.source_snapshot"
+_RECONCILE_RSS_PUBLISHED_EVENT_TYPE = "reconcile.rss_published"
 _MERGED_DUPLICATE_EVENT_TYPE = "dedup.duplicate_merged"
 _RECONCILE_SOURCES: tuple[str, ...] = ("gamerpower", "cheapshark")
 
@@ -187,10 +191,37 @@ def _load_merged_duplicate_ids(session: Session) -> frozenset[int]:
     return frozenset(merged_ids)
 
 
+def _load_rss_published_by_slug(session: Session) -> dict[str, datetime]:
+    """Load UTC-normalized RSS published timestamps from the latest reconcile.rss_published row."""
+    row = session.scalars(
+        select(AuditLog)
+        .where(AuditLog.event_type == _RECONCILE_RSS_PUBLISHED_EVENT_TYPE)
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+        .limit(1)
+    ).first()
+    if row is None or not isinstance(row.details, dict):
+        return {}
+    raw_map = row.details.get("published_by_slug")
+    result: dict[str, datetime] = {}
+    if isinstance(raw_map, dict):
+        for key, val in raw_map.items():
+            k = str(key).strip().lower()
+            parsed = parse_published_date(val) if isinstance(val, str) else None
+            if k and parsed is not None:
+                result[k] = parsed
+    return result
+
+
 def _load_snapshot_visibility_metadata(
     session: Session,
-) -> tuple[frozenset[int], dict[str, str], dict[str, str]]:
-    """Load confirmed game IDs plus GamerPower API entry types from latest snapshots."""
+) -> tuple[
+    frozenset[int],
+    dict[str, str],
+    dict[str, str],
+    dict[str, datetime],
+    dict[str, str],
+]:
+    """Load confirmed game IDs plus GamerPower API types, published times, and slug->ID map."""
     rows = session.scalars(
         select(AuditLog)
         .where(AuditLog.event_type == _RECONCILE_SNAPSHOT_EVENT_TYPE)
@@ -201,6 +232,8 @@ def _load_snapshot_visibility_metadata(
     confirmed: set[int] = set()
     gp_types_by_id: dict[str, str] = {}
     gp_types_by_slug: dict[str, str] = {}
+    gp_published_by_id: dict[str, datetime] = {}
+    gp_slug_to_id: dict[str, str] = {}
     for row in rows:
         details = row.details if isinstance(row.details, dict) else {}
         src = str(details.get("source") or "").strip().lower()
@@ -229,9 +262,23 @@ def _load_snapshot_visibility_metadata(
                     v = str(val).strip()
                     if k and v:
                         gp_types_by_slug[k] = v
+            raw_pub_by_id = details.get("entry_published_by_id")
+            if isinstance(raw_pub_by_id, dict):
+                for key, val in raw_pub_by_id.items():
+                    k = str(key).strip()
+                    parsed_pub = parse_published_date(val) if isinstance(val, str) else None
+                    if k and parsed_pub is not None:
+                        gp_published_by_id[k] = parsed_pub
+            raw_slug_to_id = details.get("slug_to_id")
+            if isinstance(raw_slug_to_id, dict):
+                for key, val in raw_slug_to_id.items():
+                    k = str(key).strip().lower()
+                    v = str(val).strip()
+                    if k and v:
+                        gp_slug_to_id[k] = v
         if len(seen_sources) == len(_RECONCILE_SOURCES):
             break
-    return frozenset(confirmed), gp_types_by_id, gp_types_by_slug
+    return frozenset(confirmed), gp_types_by_id, gp_types_by_slug, gp_published_by_id, gp_slug_to_id
 
 
 @dataclass(frozen=True)
@@ -243,23 +290,34 @@ class VisibilityContext:
     merged_duplicate_ids: frozenset[int]
     api_types_by_id: dict[str, str] = field(default_factory=dict)
     api_types_by_slug: dict[str, str] = field(default_factory=dict)
+    api_published_by_id: dict[str, datetime] = field(default_factory=dict)
+    slug_to_id: dict[str, str] = field(default_factory=dict)
+    rss_published_by_slug: dict[str, datetime] = field(default_factory=dict)
 
     @classmethod
     def load(cls, session: Session, *, now: datetime | None = None) -> VisibilityContext:
-        """Load reconciliation confirmation, API types, and duplicate state once per query."""
+        """Load confirmation, API types, published timestamps, and duplicate state once."""
         cutoff = _as_utc(now) if now is not None else utc_now()
-        confirmed, gp_by_id, gp_by_slug = _load_snapshot_visibility_metadata(session)
+        (
+            confirmed,
+            gp_by_id,
+            gp_by_slug,
+            gp_pub_by_id,
+            gp_slug_to_id,
+        ) = _load_snapshot_visibility_metadata(session)
         return cls(
             now=cutoff,
             confirmed_game_ids=confirmed,
             merged_duplicate_ids=_load_merged_duplicate_ids(session),
             api_types_by_id=gp_by_id,
             api_types_by_slug=gp_by_slug,
+            api_published_by_id=gp_pub_by_id,
+            slug_to_id=gp_slug_to_id,
+            rss_published_by_slug=_load_rss_published_by_slug(session),
         )
 
-    def get_api_type(self, game: Game) -> str | None:
-        """Return persisted GamerPower API type (by ID or slug) for a giveaway, else None."""
-        is_gp = game.source == "gamerpower" or (
+    def _is_gp_attributed(self, game: Game) -> bool:
+        return game.source == "gamerpower" or (
             game.source == "rss"
             and is_gamerpower_attributed_metadata(
                 source=game.source,
@@ -267,16 +325,55 @@ class VisibilityContext:
                 claim_url=game.claim_url,
             )
         )
-        if not is_gp:
-            return None
+
+    def _resolve_gp_id(self, game: Game) -> str | None:
         sid = (game.source_id or "").strip()
-        if sid and sid in self.api_types_by_id:
-            return self.api_types_by_id[sid]
+        if sid and (sid in self.api_types_by_id or sid in self.api_published_by_id):
+            return sid
+        for candidate in (game.claim_url, game.source_id):
+            slug = extract_gamerpower_slug(candidate)
+            if slug and slug in self.slug_to_id:
+                return self.slug_to_id[slug]
+        return None
+
+    def get_api_type(self, game: Game) -> str | None:
+        """Return persisted GamerPower API type (by ID, slug_to_id, or legacy slug), else None."""
+        if not self._is_gp_attributed(game):
+            return None
+        resolved_id = self._resolve_gp_id(game)
+        if resolved_id and resolved_id in self.api_types_by_id:
+            return self.api_types_by_id[resolved_id]
         for candidate in (game.claim_url, game.source_id):
             slug = extract_gamerpower_slug(candidate)
             if slug and slug in self.api_types_by_slug:
                 return self.api_types_by_slug[slug]
         return None
+
+    def get_listed_time(
+        self,
+        game: Game,
+    ) -> tuple[datetime, Literal["api_published", "rss_pubdate", "first_seen"]]:
+        """Return UTC listed time (API published > RSS pubDate > first_seen fallback) and source."""
+        if self._is_gp_attributed(game):
+            resolved_id = self._resolve_gp_id(game)
+            if resolved_id and resolved_id in self.api_published_by_id:
+                return _as_utc(self.api_published_by_id[resolved_id]), "api_published"
+
+        if self.rss_published_by_slug:
+            for candidate in (game.claim_url, game.source_id):
+                slug = extract_gamerpower_slug(candidate)
+                if slug and slug in self.rss_published_by_slug:
+                    return _as_utc(self.rss_published_by_slug[slug]), "rss_pubdate"
+            if game.claim_url:
+                try:
+                    norm_key = normalize_url(game.claim_url).lower()
+                except ValueError:
+                    norm_key = ""
+                if norm_key and norm_key in self.rss_published_by_slug:
+                    return _as_utc(self.rss_published_by_slug[norm_key]), "rss_pubdate"
+
+        fallback = _as_utc(game.first_seen) if game.first_seen is not None else self.now
+        return fallback, "first_seen"
 
     def exclusion_reason(self, game: Game, *, check_end_date: bool = True) -> str | None:
         """Return the exclusion reason string if ineligible, or None when eligible."""

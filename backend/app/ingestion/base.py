@@ -47,6 +47,7 @@ class RawGameItem(BaseModel):
     min_specs: str | None = None
     status_raw: str | None = None
     item_type: str | None = None
+    published_date: datetime | None = None
 
 
 class NormalizedGame(BaseModel):
@@ -77,6 +78,7 @@ class SnapshotEntry(BaseModel):
     slug: str | None = None
     item_type: str | None = None
     end_date: datetime | None = None
+    published_date: datetime | None = None
     title: str | None = None
 
 

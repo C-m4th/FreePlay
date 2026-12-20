@@ -29,6 +29,7 @@ from app.ingestion.base import NormalizedGame, SnapshotEntry, SourceActiveSnapsh
 from app.ingestion.normalizer import (
     extract_gamerpower_slug,
     is_gamerpower_attributed_metadata,
+    parse_published_date,
 )
 from app.models.audit_log import AuditLog
 from app.models.game import Game, utc_now
@@ -74,6 +75,8 @@ class StoredReconcileState:
     confirmed_game_ids: set[int]
     entry_types_by_id: dict[str, str] = field(default_factory=dict)
     entry_types_by_slug: dict[str, str] = field(default_factory=dict)
+    entry_published_by_id: dict[str, datetime] = field(default_factory=dict)
+    slug_to_id: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -161,6 +164,14 @@ def load_latest_source_state(session: Session, source: str) -> StoredReconcileSt
                 v = str(val).strip()
                 if k and v:
                     entry_types_by_id[k] = v
+        raw_slug_to_id = details.get("slug_to_id")
+        slug_to_id: dict[str, str] = {}
+        if isinstance(raw_slug_to_id, dict):
+            for key, val in raw_slug_to_id.items():
+                k = str(key).strip().lower()
+                v = str(val).strip()
+                if k and v:
+                    slug_to_id[k] = v
         raw_types_by_slug = details.get("entry_types_by_slug")
         entry_types_by_slug: dict[str, str] = {}
         if isinstance(raw_types_by_slug, dict):
@@ -169,6 +180,18 @@ def load_latest_source_state(session: Session, source: str) -> StoredReconcileSt
                 v = str(val).strip()
                 if k and v:
                     entry_types_by_slug[k] = v
+        # Reconstruct slug->type from compact slug_to_id + entry_types_by_id without duplicating JSON.
+        for slug, sid in slug_to_id.items():
+            if slug not in entry_types_by_slug and sid in entry_types_by_id:
+                entry_types_by_slug[slug] = entry_types_by_id[sid]
+        raw_published_by_id = details.get("entry_published_by_id")
+        entry_published_by_id: dict[str, datetime] = {}
+        if isinstance(raw_published_by_id, dict):
+            for key, val in raw_published_by_id.items():
+                k = str(key).strip()
+                parsed_pub = parse_published_date(val) if isinstance(val, str) else None
+                if k and parsed_pub is not None:
+                    entry_published_by_id[k] = parsed_pub
         return StoredReconcileState(
             source=target,
             active_count=active_count,
@@ -176,6 +199,8 @@ def load_latest_source_state(session: Session, source: str) -> StoredReconcileSt
             confirmed_game_ids=confirmed_ids,
             entry_types_by_id=entry_types_by_id,
             entry_types_by_slug=entry_types_by_slug,
+            entry_published_by_id=entry_published_by_id,
+            slug_to_id=slug_to_id,
         )
     return None
 
@@ -452,15 +477,22 @@ def reconcile_snapshots(
             for sid, entry in snapshot.entries_by_id.items()
             if entry.item_type
         }
-        entry_types_by_slug = {
-            slug: entry.item_type
+        entry_published_by_id = {
+            sid: _as_utc(entry.published_date).isoformat()
+            for sid, entry in snapshot.entries_by_id.items()
+            if entry.published_date is not None
+        }
+        slug_to_id = {
+            slug.strip().lower(): entry.source_id
             for slug, entry in snapshot.entries_by_slug.items()
-            if entry.item_type
+            if slug and entry.source_id
         }
         if entry_types_by_id:
             details_payload["entry_types_by_id"] = entry_types_by_id
-        if entry_types_by_slug:
-            details_payload["entry_types_by_slug"] = entry_types_by_slug
+        if entry_published_by_id:
+            details_payload["entry_published_by_id"] = entry_published_by_id
+        if slug_to_id:
+            details_payload["slug_to_id"] = slug_to_id
         AuditLogRepository.record(
             session,
             event_type=RECONCILE_SNAPSHOT_EVENT_TYPE,

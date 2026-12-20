@@ -1,8 +1,9 @@
 """Official RSS/Atom giveaway feed source adapter."""
 
-from collections.abc import Sequence
 import logging
 import re
+from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -11,7 +12,12 @@ import httpx
 
 from app.core.config import Settings
 from app.ingestion.base import RawGameItem, Source, SourceFetchError, open_http_client
-from app.ingestion.normalizer import strip_html_tags
+from app.ingestion.normalizer import (
+    extract_gamerpower_slug,
+    normalize_url,
+    parse_published_date,
+    strip_html_tags,
+)
 
 logger = logging.getLogger("freeplay.ingestion.rss")
 
@@ -82,6 +88,7 @@ class RSSSource(Source):
             if feed_urls is not None
             else settings.rss_feeds_list
         )
+        self.last_published_by_slug: dict[str, datetime] = {}
 
     @property
     def name(self) -> str:
@@ -89,6 +96,7 @@ class RSSSource(Source):
 
     async def fetch(self, client: httpx.AsyncClient | None = None) -> list[RawGameItem]:
         """Fetch and parse all configured official RSS/Atom feeds."""
+        self.last_published_by_slug = {}
         if not self._feed_urls:
             return []
 
@@ -168,6 +176,17 @@ class RSSSource(Source):
         source_id = str(raw_id).strip() if raw_id else link
 
         store_hint = ", ".join(tags) if tags else None
+        raw_pub = entry.get("published") or entry.get("updated")
+        published_dt = parse_published_date(raw_pub) if isinstance(raw_pub, str) else None
+        if published_dt is not None:
+            key = extract_gamerpower_slug(link)
+            if key is None:
+                try:
+                    key = normalize_url(link)
+                except ValueError:
+                    key = None
+            if key:
+                self.last_published_by_slug[key] = published_dt
 
         return RawGameItem(
             source=self.name,
@@ -180,4 +199,5 @@ class RSSSource(Source):
             description_raw=description_raw,
             end_date_raw=None,
             platforms_raw=["PC"],
+            published_date=published_dt,
         )

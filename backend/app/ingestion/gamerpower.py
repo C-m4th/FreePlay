@@ -14,7 +14,11 @@ from app.ingestion.base import (
     SourceFetchError,
     open_http_client,
 )
-from app.ingestion.normalizer import extract_gamerpower_slug, parse_end_date
+from app.ingestion.normalizer import (
+    extract_gamerpower_slug,
+    parse_end_date,
+    parse_gamerpower_published_date,
+)
 
 logger = logging.getLogger("freeplay.ingestion.gamerpower")
 
@@ -146,6 +150,7 @@ class GamerPowerSource(Source):
                 slug=slugs[0] if slugs else None,
                 item_type=_as_non_empty_str(entry.get("type")),
                 end_date=parse_end_date(end_raw),
+                published_date=parse_gamerpower_published_date(entry.get("published_date")),
                 title=title,
             )
             if source_id:
@@ -219,4 +224,5 @@ class GamerPowerSource(Source):
             platforms_raw=platforms_raw or ["PC"],
             status_raw=status_raw,
             item_type=item_type,
+            published_date=parse_gamerpower_published_date(entry.get("published_date")),
         )

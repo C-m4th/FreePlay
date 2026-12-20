@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.repositories import (
     INGEST_SKIPPED_UNCONFIRMED_RSS_EVENT_TYPE,
+    RECONCILE_RSS_PUBLISHED_EVENT_TYPE,
     AuditLogRepository,
     GameRepository,
 )
@@ -113,6 +114,7 @@ class IngestionPipeline:
         failed_sources: list[str] = []
         all_normalized: list[NormalizedGame] = []
         snapshots: dict[str, SourceActiveSnapshot] = {}
+        rss_published_by_slug: dict[str, datetime] = {}
         total_fetched = 0
 
         for source, result in zip(self._sources, results, strict=True):
@@ -148,6 +150,11 @@ class IngestionPipeline:
             snapshot = getattr(source, "last_active_snapshot", None)
             if isinstance(snapshot, SourceActiveSnapshot):
                 snapshots[snapshot.source.strip().lower()] = snapshot
+            rss_pub = getattr(source, "last_published_by_slug", None)
+            if isinstance(rss_pub, dict):
+                for key, dt in rss_pub.items():
+                    if isinstance(key, str) and isinstance(dt, datetime):
+                        rss_published_by_slug[key] = dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
             source_stats.append(
                 SourceRunStats(
                     source=source.name,
@@ -234,6 +241,22 @@ class IngestionPipeline:
             now=cutoff,
             actor=actor,
         )
+
+        if rss_published_by_slug:
+            AuditLogRepository.record(
+                session,
+                event_type=RECONCILE_RSS_PUBLISHED_EVENT_TYPE,
+                actor=actor,
+                message=(
+                    f"Recorded RSS published timestamps ({len(rss_published_by_slug)} entries)"
+                ),
+                details={
+                    "published_by_slug": {
+                        slug: dt.astimezone(UTC).isoformat()
+                        for slug, dt in sorted(rss_published_by_slug.items())
+                    }
+                },
+            )
 
         finished_at = datetime.now(UTC)
         AuditLogRepository.record(

@@ -21,6 +21,7 @@ from app.core.repositories import (
     RECONCILE_SNAPSHOT_EVENT_TYPE,
     AuditLogRepository,
 )
+from app.core.visibility import VisibilityContext
 from app.ingestion.base import SnapshotEntry, SourceActiveSnapshot
 from app.ingestion.gamerpower import GamerPowerSource
 from app.ingestion.pipeline import IngestionPipeline
@@ -925,3 +926,89 @@ def test_reconcile_snapshot_persists_compact_entry_types_by_id_and_slug(
     assert state.entry_types_by_id["3886"] == "Game"
     assert state.entry_types_by_id["2409"] == "Other"
     assert state.entry_types_by_slug["scallywags-playtest-steam-key-giveaway"] == "Early Access"
+
+    # New snapshots store slug_to_id + entry_types_by_id instead of duplicating entry_types_by_slug.
+    raw_row = db_session.scalars(
+        select(AuditLog)
+        .where(AuditLog.event_type == RECONCILE_SNAPSHOT_EVENT_TYPE)
+        .order_by(AuditLog.id.desc())
+    ).first()
+    assert raw_row is not None and isinstance(raw_row.details, dict)
+    assert "entry_types_by_slug" not in raw_row.details
+    assert raw_row.details["slug_to_id"]["scallywags-playtest-steam-key-giveaway"] == "3802"
+
+
+def test_snapshot_and_rss_published_dates_feed_visibility_listed_time(
+    test_settings: Settings,
+    db_session: Session,
+) -> None:
+    """VisibilityContext resolves UTC listed_time from API snapshot, RSS audit row, or first_seen."""
+    now = utc_now().replace(microsecond=0)
+    api_pub = now - timedelta(days=2)
+    rss_pub = now - timedelta(days=1)
+
+    g_api = make_game(
+        db_session,
+        id=81,
+        title="API Game",
+        normalized_title="api game",
+        store="steam",
+        source="gamerpower",
+        source_id="5001",
+        claim_url="https://www.gamerpower.com/open/api-game",
+        first_seen=now,
+    )
+    g_rss = make_game(
+        db_session,
+        id=82,
+        title="RSS Game",
+        normalized_title="rss game",
+        store="pc",
+        source="rss",
+        source_id="https://www.gamerpower.com/rss-game",
+        claim_url="https://www.gamerpower.com/rss-game",
+        source_attribution="GamerPower (https://www.gamerpower.com)",
+        first_seen=now,
+    )
+    g_cs = make_game(
+        db_session,
+        id=83,
+        title="CheapShark Game",
+        normalized_title="cheapshark game",
+        store="epic",
+        source="cheapshark",
+        source_id="cs-83",
+        claim_url="https://www.cheapshark.com/redirect?dealID=83",
+        first_seen=now - timedelta(days=4),
+    )
+
+    entry = SnapshotEntry(
+        source_id="5001",
+        slug="api-game",
+        item_type="Game",
+        published_date=api_pub,
+        title="API Game",
+    )
+    snap = SourceActiveSnapshot(
+        source="gamerpower",
+        active_count=1,
+        active_ids={"5001"},
+        active_slugs={"api-game"},
+        entries_by_id={"5001": entry},
+        entries_by_slug={"api-game": entry},
+    )
+    reconcile_snapshots(db_session, {"gamerpower": snap}, test_settings, now=now)
+    AuditLogRepository.record(
+        db_session,
+        event_type="reconcile.rss_published",
+        actor="scheduler",
+        message="Recorded RSS published timestamps",
+        details={"published_by_slug": {"rss-game": rss_pub.isoformat()}},
+    )
+    db_session.commit()
+
+    ctx = VisibilityContext.load(db_session, now=now)
+    assert ctx.get_listed_time(g_api) == (api_pub, "api_published")
+    assert ctx.get_api_type(g_api) == "Game"
+    assert ctx.get_listed_time(g_rss) == (rss_pub, "rss_pubdate")
+    assert ctx.get_listed_time(g_cs) == (g_cs.first_seen.replace(tzinfo=UTC), "first_seen")

@@ -14,6 +14,8 @@ from app.ingestion.normalizer import (
     normalize_url,
     normalize_worth,
     parse_end_date,
+    parse_gamerpower_published_date,
+    parse_published_date,
     strip_html_tags,
 )
 
@@ -167,3 +169,23 @@ def test_normalize_title_store_and_gamerpower_slug_for_cross_source_dedup() -> N
     )
     assert extract_gamerpower_slug("https://www.gamerpower.com/open/n-a") is None
     assert extract_gamerpower_slug("https://store.steampowered.com/app/12345") is None
+
+
+def test_parse_published_date_normalizes_gamerpower_eastern_to_utc() -> None:
+    """GamerPower API naive Eastern timestamps match RSS UTC pubDate (8/8 live-verified pairs)."""
+    api_est = parse_gamerpower_published_date("2026-12-19 18:55:28")
+    rss_utc = parse_published_date("Sat, 19 Dec 26 23:55:28 +0000")
+    assert api_est == datetime(2026, 12, 19, 23, 55, 28, tzinfo=UTC)
+    assert api_est == rss_utc
+
+    api_est_2 = parse_gamerpower_published_date("2026-12-19 11:06:03")
+    rss_utc_2 = parse_published_date("Sat, 19 Dec 26 16:06:03 +0000")
+    assert api_est_2 == rss_utc_2
+
+    # Daylight Saving Time (America/New_York EDT is UTC-4)
+    api_edt = parse_gamerpower_published_date("2026-07-04 12:00:00")
+    assert api_edt == datetime(2026, 7, 4, 16, 0, 0, tzinfo=UTC)
+
+    assert parse_gamerpower_published_date("N/A") is None
+    assert parse_published_date(None) is None
+    assert parse_published_date("not-a-timestamp") is None
