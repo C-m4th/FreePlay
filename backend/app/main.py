@@ -2,22 +2,77 @@
 
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from app.ai.client import GeminiClient
-from app.api import admin, chat, games, health
+from app.api import admin, chat, games, health, portal
 from app.broadcast import AdminAlertService, BroadcastDispatcher
 from app.channels import ChannelManager, DiscordChannel, TelegramChannel
-from app.core.config import Settings, get_settings
+from app.core.config import DEFAULT_JWT_PLACEHOLDER, Settings, get_settings
 from app.core.db import SessionLocal, create_session_factory, get_db, init_db
 from app.core.db import engine as default_engine
 from app.core.logging import setup_logging
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.scheduler import create_scheduler
+
+DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+PORTAL_CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self'; "
+    "img-src 'self' https:; "
+    "font-src 'self'; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'"
+)
+_RESERVED_SPA_PREFIXES = ("api", "health", "docs", "redoc", "openapi.json")
+
+
+def _validate_startup_jwt_secret(settings: Settings) -> None:
+    """Refuse to boot with an empty or placeholder JWT secret outside DEMO_MODE."""
+    if settings.demo_mode:
+        return
+    secret = (settings.jwt_secret_key or "").strip()
+    if not secret or secret == DEFAULT_JWT_PLACEHOLDER:
+        raise RuntimeError(
+            "Refusing to start with an empty or placeholder JWT_SECRET_KEY outside DEMO_MODE. "
+            "Set a random JWT_SECRET_KEY in backend/.env."
+        )
+
+
+def _register_spa_routes(application: FastAPI, dist_dir: Path) -> None:
+    """Serve built Vite assets and SPA fallback while keeping /api/* returning JSON 404."""
+    resolved_dist = dist_dir.resolve()
+    index_file = resolved_dist / "index.html"
+    assets_dir = resolved_dist / "assets"
+    if assets_dir.is_dir():
+        application.mount(
+            "/assets",
+            StaticFiles(directory=str(assets_dir)),
+            name="frontend-assets",
+        )
+
+    @application.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa(full_path: str) -> FileResponse:
+        clean_path = full_path.strip().lstrip("/")
+        first_segment = clean_path.split("/", 1)[0].lower()
+        if first_segment in _RESERVED_SPA_PREFIXES:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        if clean_path:
+            candidate = (resolved_dist / clean_path).resolve()
+            if candidate.is_relative_to(resolved_dist) and candidate.is_file():
+                return FileResponse(candidate)
+        return FileResponse(index_file)
 
 
 def create_app(
@@ -26,6 +81,7 @@ def create_app(
     start_scheduler: bool | None = None,
     start_channels: bool | None = None,
     channel_manager: ChannelManager | None = None,
+    frontend_dist_dir: Path | None = None,
 ) -> FastAPI:
     """Build and configure the FreePlay FastAPI application instance."""
     active_settings = custom_settings or get_settings()
@@ -80,6 +136,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncGenerator[None, None]:
         """Initialize DB, start channels & scheduler, and shut down in exact safe order."""
+        _validate_startup_jwt_secret(active_settings)
         init_db(target_engine=active_engine)
         if should_start_channels:
             await active_channel_manager.start_all()
@@ -153,10 +210,29 @@ def create_app(
         allow_headers=["Authorization", "Content-Type"],
     )
 
+    @application.middleware("http")
+    async def add_security_headers(request: Request, call_next):  # type: ignore[no-untyped-def]
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        is_prod = active_settings.app_env.strip().lower() == "production"
+        is_local_docs = not is_prod and request.url.path in ("/docs", "/redoc")
+        if not is_local_docs:
+            response.headers.setdefault("Content-Security-Policy", PORTAL_CSP)
+        return response
+
     application.include_router(health.router)
+    application.include_router(portal.router)
     application.include_router(games.router)
     application.include_router(chat.router)
     application.include_router(admin.router)
+
+    dist_dir = frontend_dist_dir if frontend_dist_dir is not None else DEFAULT_FRONTEND_DIST
+    if active_settings.serve_frontend and (dist_dir / "index.html").is_file():
+        _register_spa_routes(application, dist_dir)
+
     return application
 
 

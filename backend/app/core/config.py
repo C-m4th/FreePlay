@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     app_env: str = "development"
     log_level: str = "INFO"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    demo_mode: bool = False
+    serve_frontend: bool = True
 
     # Database (SQLite default; MySQL-ready via DATABASE_URL)
     database_url: str = "sqlite:///./freeplay.db"
@@ -92,6 +94,7 @@ class Settings(BaseSettings):
     discord_webhook_url: str | None = None
     # Optional dev-only guild ID for instant slash-command sync
     discord_guild_id: str | None = None
+    discord_invite_url: str | None = None
     discord_list_max_items: int = Field(default=5, ge=1, le=20)
 
     # Broadcast dispatcher, flood guard & admin alerts

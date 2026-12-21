@@ -1,6 +1,7 @@
 """Deterministic template fallbacks used when Gemini is unavailable or rejected."""
 
 import re
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from app.ai.guardrails import REMOVED_MARKER, sanitize_untrusted_text
@@ -152,14 +153,16 @@ def _safe_title(game: Game) -> str:
     return cleaned or "This giveaway"
 
 
-def build_list_template_summary(
-    game: Game,
+def build_list_template_summary_from_fields(
     *,
+    store: str | None,
+    title: str | None,
+    genres: Sequence[str] | None,
     category: str = "full_game_store",
     needs_base_game: bool = False,
 ) -> str:
-    """Concise list-view fallback summary that omits price and end date shown on the line."""
-    store_name = resolve_display_store_name(game.store, game.title)
+    """Concise list-view fallback summary built from plain fields (no Game ORM dependency)."""
+    store_name = resolve_display_store_name(store, title)
     if category == "full_game_key":
         text = f"Free {store_name} key giveaway — see claim instructions on the official page."
     elif category == "store_content":
@@ -175,10 +178,26 @@ def build_list_template_summary(
         text = f"Temporary free trial, weekend, or demo on {store_name}."
     else:
         text = f"Free PC game available to claim on {store_name}."
-    genres = [g for g in (game.genres or []) if isinstance(g, str) and g.strip()][:3]
-    if genres:
-        text += f" Genres: {', '.join(genres)}."
+    clean_genres = [g for g in (genres or []) if isinstance(g, str) and g.strip()][:3]
+    if clean_genres:
+        text += f" Genres: {', '.join(clean_genres)}."
     return text
+
+
+def build_list_template_summary(
+    game: Game,
+    *,
+    category: str = "full_game_store",
+    needs_base_game: bool = False,
+) -> str:
+    """Concise list-view fallback summary that omits price and end date shown on the line."""
+    return build_list_template_summary_from_fields(
+        store=game.store,
+        title=game.title,
+        genres=game.genres,
+        category=category,
+        needs_base_game=needs_base_game,
+    )
 
 
 def build_fallback_summary(game: Game) -> GameSummaryOutput:

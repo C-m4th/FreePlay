@@ -14,6 +14,26 @@ from app.schemas.game import GameListResponse, GameRead
 router = APIRouter(prefix="/api", tags=["games"])
 
 
+def _parse_categories(raw_category: str | None) -> list[str]:
+    """Parse and strictly validate single or comma-separated category query tokens."""
+    if raw_category is None or not raw_category.strip():
+        return []
+    tokens: list[str] = []
+    for part in raw_category.split(","):
+        norm = part.strip().lower()
+        if not norm:
+            continue
+        if norm not in RANKABLE_CATEGORIES:
+            allowed = ", ".join(sorted(RANKABLE_CATEGORIES))
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid category '{part.strip()}'. Allowed: {allowed}.",
+            )
+        if norm not in tokens:
+            tokens.append(norm)
+    return tokens
+
+
 @router.get(
     "/games",
     response_model=GameListResponse,
@@ -21,35 +41,39 @@ router = APIRouter(prefix="/api", tags=["games"])
 )
 def list_games(
     db: Annotated[Session, Depends(get_db)],
-    store: Annotated[str | None, Query(description="Filter by storefront (e.g. epic, steam, gog)")] = None,
+    store: Annotated[
+        str | None,
+        Query(max_length=64, description="Filter by storefront (e.g. epic, steam, gog, other)"),
+    ] = None,
     category: Annotated[
         str | None,
-        Query(description="Filter by offer category (e.g. full_game_store, full_game_key, store_content)"),
+        Query(
+            max_length=200,
+            description="Filter by one or comma-separated offer categories",
+        ),
+    ] = None,
+    q: Annotated[
+        str | None,
+        Query(max_length=100, description="Case-insensitive literal search query"),
     ] = None,
     sort: Annotated[
         Literal["best", "newest", "ending"],
         Query(description="Sort mode: best (default rank order), newest, or ending soonest"),
     ] = "best",
     active_only: Annotated[bool, Query(description="Return only active giveaways when true")] = True,
-    limit: Annotated[int, Query(ge=1, le=200, description="Maximum items to return")] = 50,
+    limit: Annotated[int, Query(ge=1, le=50, description="Maximum items to return (max 50)")] = 50,
     offset: Annotated[int, Query(ge=0, description="Pagination offset")] = 0,
 ) -> GameListResponse:
-    """Return active or historical giveaways filtered by store/category with exact total count."""
-    norm_category: str | None = None
-    if category is not None and category.strip():
-        norm_category = category.strip().lower()
-        if norm_category not in RANKABLE_CATEGORIES:
-            allowed = ", ".join(sorted(RANKABLE_CATEGORIES))
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid category '{category}'. Allowed: {allowed}.",
-            )
+    """Return active or historical giveaways filtered by store/category/search with exact total."""
+    target_categories = _parse_categories(category)
 
     if active_only:
         page = GameRepository.list_ranked_games(
             db,
             store=store,
-            category=norm_category,
+            categories=target_categories or None,
+            search=q,
+            allow_other_store_bucket=True,
             sort=sort,
             limit=limit,
             offset=offset,
@@ -64,15 +88,17 @@ def list_games(
         db,
         store=store,
         active_only=False,
-        limit=200 if norm_category is not None else limit,
-        offset=0 if norm_category is not None else offset,
+        search=q,
+        limit=200 if target_categories else limit,
+        offset=0 if target_categories else offset,
     )
-    if norm_category is not None:
+    if target_categories:
+        target_set = set(target_categories)
         classified = [
             (game, classify_offer(game, api_type=visibility.get_api_type(game)))
             for game in raw_items
         ]
-        filtered = [(g, c) for g, c in classified if c.category == norm_category]
+        filtered = [(g, c) for g, c in classified if c.category in target_set]
         page_slice = filtered[offset : offset + limit]
         return GameListResponse(
             items=[GameRead.from_classification(g, c) for g, c in page_slice],

@@ -9,8 +9,19 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.ai.fallback import TITLE_DERIVABLE_STORES, resolve_display_store_slug
+from app.ai.fallback import (
+    TITLE_DERIVABLE_STORES,
+    has_xbox_title_tag,
+    resolve_display_store_name,
+    resolve_display_store_slug,
+)
 from app.core.config import Settings, get_settings
+from app.core.display import (
+    PRIMARY_NAMED_STORE_SLUGS,
+    escape_sql_like,
+    resolve_effective_store_bucket,
+    resolve_summary_display_fields,
+)
 from app.core.ranking import RankedOffer, rank_offers
 from app.core.visibility import VisibilityContext
 from app.ingestion.base import NormalizedGame
@@ -362,6 +373,9 @@ class GameRepository:
         *,
         store: str | None = None,
         category: str | None = None,
+        categories: Sequence[str] | None = None,
+        search: str | None = None,
+        allow_other_store_bucket: bool = False,
         sort: str = "best",
         limit: int = 50,
         offset: int = 0,
@@ -377,7 +391,33 @@ class GameRepository:
         if store is not None and store.strip():
             canonical_store = canonicalize_store_filter(store)
 
-        if canonical_store and canonical_store in TITLE_DERIVABLE_STORES:
+        if allow_other_store_bucket and canonical_store == "other":
+            candidates = list(session.scalars(select(Game).where(*conditions)).all())
+            visible = [
+                row
+                for row in candidates
+                if resolve_effective_store_bucket(row.store, row.title)
+                not in PRIMARY_NAMED_STORE_SLUGS
+                and visibility.is_visible(row)
+            ]
+        elif canonical_store == "microsoft":
+            conditions.append(
+                or_(
+                    Game.store == "microsoft",
+                    Game.store.in_(tuple(GENERIC_STORES)),
+                )
+            )
+            candidates = list(session.scalars(select(Game).where(*conditions)).all())
+            visible = [
+                row
+                for row in candidates
+                if (
+                    row.store == "microsoft"
+                    or (row.store in GENERIC_STORES and has_xbox_title_tag(row.title))
+                )
+                and visibility.is_visible(row)
+            ]
+        elif canonical_store and canonical_store in TITLE_DERIVABLE_STORES:
             conditions.append(
                 or_(
                     Game.store == canonical_store,
@@ -435,9 +475,42 @@ class GameRepository:
             exclude_non_games=True,
         )
 
+        target_cats: set[str] = set()
         if category is not None and category.strip():
-            target_cat = category.strip().lower()
-            ranked = [item for item in ranked if item.classification.category == target_cat]
+            target_cats.add(category.strip().lower())
+        if categories:
+            target_cats.update(c.strip().lower() for c in categories if c and c.strip())
+        if target_cats:
+            ranked = [item for item in ranked if item.classification.category in target_cats]
+
+        clean_search = (search or "").strip().lower()
+        if clean_search:
+            matched: list[RankedOffer] = []
+            for item in ranked:
+                row = item.game
+                summary_text, _is_fb, _label, _badge = resolve_summary_display_fields(
+                    title=row.title,
+                    store=row.store,
+                    genres=row.genres or [],
+                    end_date=row.end_date,
+                    ai_summary=row.ai_summary,
+                    ai_is_fallback=bool(row.ai_is_fallback),
+                    offer_category=item.classification.category,
+                    needs_base_game=item.classification.needs_base_game,
+                )
+                haystack = " ".join(
+                    (
+                        row.title or "",
+                        resolve_display_store_name(row.store, row.title),
+                        " ".join(row.genres or []),
+                        " ".join(row.ai_genre_tags or []),
+                        item.classification.short_label,
+                        summary_text,
+                    )
+                ).lower()
+                if clean_search in haystack:
+                    matched.append(item)
+            ranked = matched
 
         category_counts: dict[str, int] = {}
         for item in ranked:
@@ -464,6 +537,7 @@ class GameRepository:
         *,
         store: str | None = None,
         active_only: bool = True,
+        search: str | None = None,
         limit: int = 50,
         offset: int = 0,
         now: datetime | None = None,
@@ -474,6 +548,7 @@ class GameRepository:
             page = GameRepository.list_ranked_games(
                 session,
                 store=store,
+                search=search,
                 sort="best",
                 limit=limit,
                 offset=offset,
@@ -483,9 +558,41 @@ class GameRepository:
             return [item.game for item in page.items], page.total
 
         conditions = []
+        clean_search = (search or "").strip()
+        if clean_search:
+            escaped_pattern = f"%{escape_sql_like(clean_search)}%"
+            conditions.append(
+                or_(
+                    Game.title.ilike(escaped_pattern, escape="\\"),
+                    Game.store.ilike(escaped_pattern, escape="\\"),
+                    Game.description_raw.ilike(escaped_pattern, escape="\\"),
+                )
+            )
         canonical_store: str | None = None
         if store is not None and store.strip():
             canonical_store = canonicalize_store_filter(store)
+
+        if canonical_store == "microsoft":
+            conditions.append(
+                or_(
+                    Game.store == "microsoft",
+                    Game.store.in_(tuple(GENERIC_STORES)),
+                )
+            )
+            candidates = list(
+                session.scalars(
+                    select(Game)
+                    .where(*conditions)
+                    .order_by(Game.first_seen.desc(), Game.id.desc())
+                ).all()
+            )
+            matched = [
+                row
+                for row in candidates
+                if row.store == "microsoft"
+                or (row.store in GENERIC_STORES and has_xbox_title_tag(row.title))
+            ]
+            return matched[offset : offset + limit], len(matched)
 
         if canonical_store and canonical_store in TITLE_DERIVABLE_STORES:
             conditions.append(
@@ -676,6 +783,18 @@ class AuditLogRepository:
             event_type=event_type,
             exclude_reconcile=True,
         )
+
+    @staticmethod
+    def get_latest_timestamp(session: Session, event_type: str) -> datetime | None:
+        """Return the UTC timestamp of the latest audit row for ``event_type``, or None."""
+        stmt = (
+            select(AuditLog.created_at)
+            .where(AuditLog.event_type == event_type)
+            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+            .limit(1)
+        )
+        ts = session.scalar(stmt)
+        return _as_utc(ts) if ts is not None else None
 
 
 class SubscriberRepository:
