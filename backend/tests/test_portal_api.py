@@ -627,7 +627,16 @@ def test_spa_serving_fallback_and_api_404_isolation(
         db_engine=db_engine,
         frontend_dist_dir=dist_dir,
     )
+
+    @app.get("/api/_post-create-probe")
+    def _post_create_probe() -> dict[str, bool]:
+        return {"ok": True}
+
     with TestClient(app) as spa_client:
+        post_route = spa_client.get("/api/_post-create-probe")
+        assert post_route.status_code == 200
+        assert post_route.json() == {"ok": True}
+
         root = spa_client.get("/")
         assert root.status_code == 200
         assert "FreePlay SPA" in root.text
@@ -648,7 +657,7 @@ def test_spa_serving_fallback_and_api_404_isolation(
         missing_api = spa_client.get("/api/does-not-exist")
         assert missing_api.status_code == 404
         assert missing_api.headers["content-type"].startswith("application/json")
-        assert missing_api.json() == {"detail": "Not found"}
+        assert missing_api.json() == {"detail": "Not Found"}
 
         traversal = spa_client.get("/..%2Fsecret.txt")
         assert "do-not-expose" not in traversal.text

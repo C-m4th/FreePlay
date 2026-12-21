@@ -4,12 +4,14 @@ from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.ai.client import GeminiClient
 from app.api import admin, chat, games, health, portal
@@ -51,7 +53,7 @@ def _validate_startup_jwt_secret(settings: Settings) -> None:
 
 
 def _register_spa_routes(application: FastAPI, dist_dir: Path) -> None:
-    """Serve built Vite assets and SPA fallback while keeping /api/* returning JSON 404."""
+    """Serve built Vite assets and SPA fallback via 404 handler without shadowing API routes."""
     resolved_dist = dist_dir.resolve()
     index_file = resolved_dist / "index.html"
     assets_dir = resolved_dist / "assets"
@@ -62,12 +64,14 @@ def _register_spa_routes(application: FastAPI, dist_dir: Path) -> None:
             name="frontend-assets",
         )
 
-    @application.get("/{full_path:path}", include_in_schema=False)
-    def serve_spa(full_path: str) -> FileResponse:
-        clean_path = full_path.strip().lstrip("/")
+    @application.exception_handler(404)
+    async def spa_not_found_handler(request: Request, exc: StarletteHTTPException):  # type: ignore[no-untyped-def]
+        if request.method not in ("GET", "HEAD"):
+            return await http_exception_handler(request, exc)
+        clean_path = request.url.path.strip().lstrip("/")
         first_segment = clean_path.split("/", 1)[0].lower()
         if first_segment in _RESERVED_SPA_PREFIXES:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+            return await http_exception_handler(request, exc)
         if clean_path:
             candidate = (resolved_dist / clean_path).resolve()
             if candidate.is_relative_to(resolved_dist) and candidate.is_file():
