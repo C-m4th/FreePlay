@@ -1,0 +1,86 @@
+import type { GameListResponse, PortalConfig, SortOption } from "../types/api";
+
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+export interface GamesQueryParams {
+  store?: string | null;
+  category?: string | null;
+  sort?: SortOption;
+  q?: string | null;
+  limit?: number;
+  offset?: number;
+}
+
+async function parseErrorDetail(response: Response): Promise<string> {
+  try {
+    const data: unknown = await response.json();
+    if (
+      data &&
+      typeof data === "object" &&
+      "detail" in data &&
+      typeof (data as { detail: unknown }).detail === "string"
+    ) {
+      return (data as { detail: string }).detail;
+    }
+  } catch {
+    // Ignore non-JSON error payloads and fall back to a generic safe message.
+  }
+  return `Request failed (${response.status}). Please try again.`;
+}
+
+export async function fetchPortalConfig(signal?: AbortSignal): Promise<PortalConfig> {
+  const response = await fetch("/api/portal/config", {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new ApiError(await parseErrorDetail(response), response.status);
+  }
+  return (await response.json()) as PortalConfig;
+}
+
+export async function fetchGames(
+  params: GamesQueryParams,
+  signal?: AbortSignal,
+): Promise<GameListResponse> {
+  const search = new URLSearchParams();
+  if (params.store && params.store.trim()) {
+    search.set("store", params.store.trim());
+  }
+  if (params.category && params.category.trim()) {
+    search.set("category", params.category.trim());
+  }
+  if (params.sort) {
+    search.set("sort", params.sort);
+  }
+  if (params.q && params.q.trim()) {
+    search.set("q", params.q.trim());
+  }
+  if (typeof params.limit === "number") {
+    search.set("limit", String(params.limit));
+  }
+  if (typeof params.offset === "number") {
+    search.set("offset", String(params.offset));
+  }
+
+  const query = search.toString();
+  const url = query ? `/api/games?${query}` : "/api/games";
+  const response = await fetch(url, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new ApiError(await parseErrorDetail(response), response.status);
+  }
+  return (await response.json()) as GameListResponse;
+}
