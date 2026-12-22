@@ -66,3 +66,18 @@ export interface PortalConfig {
   categories: PortalCategoryTab[];
   stores: PortalStoreChip[];
 }
+
+export type ChatStatus = "answered" | "not_in_metadata" | "off_topic" | "blocked";
+
+export interface ChatRequest {
+  question: string;
+  game_id?: number | null;
+}
+
+export interface ChatResponse {
+  answer: string;
+  status: ChatStatus;
+  game_ids: number[];
+  is_fallback: boolean;
+  disclaimer: string;
+}

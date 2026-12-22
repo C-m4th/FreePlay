@@ -155,4 +155,16 @@ describe("GameCard", () => {
     );
     expect(screen.getByText(AI_LABEL)).toBeInTheDocument();
   });
+
+  it("invokes onAskAboutGame when Ask about this game is clicked", () => {
+    const onAsk = vi.fn();
+    const game = makeGame();
+    render(
+      <GameCard game={game} gamerpowerUrl="https://www.gamerpower.com" onAskAboutGame={onAsk} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Ask about this game" }));
+    expect(onAsk).toHaveBeenCalledTimes(1);
+    expect(onAsk).toHaveBeenCalledWith(game);
+  });
 });

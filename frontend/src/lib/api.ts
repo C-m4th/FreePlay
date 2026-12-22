@@ -1,13 +1,34 @@
-import type { GameFacetsResponse, GameListResponse, PortalConfig, SortOption } from "../types/api";
+import type {
+  ChatRequest,
+  ChatResponse,
+  GameFacetsResponse,
+  GameListResponse,
+  PortalConfig,
+  SortOption,
+} from "../types/api";
 
 export class ApiError extends Error {
   readonly status: number;
+  readonly retryAfterSeconds?: number;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, retryAfterSeconds?: number) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
+}
+
+function parseRetryAfter(headerValue: string | null): number | undefined {
+  if (!headerValue) {
+    return undefined;
+  }
+  const trimmed = headerValue.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const parsed = Number.parseInt(trimmed, 10);
+    return parsed > 0 ? parsed : undefined;
+  }
+  return undefined;
 }
 
 export interface GamesQueryParams {
@@ -110,4 +131,25 @@ export async function fetchGameFacets(
     throw new ApiError(await parseErrorDetail(response), response.status);
   }
   return (await response.json()) as GameFacetsResponse;
+}
+
+export async function sendChatMessage(
+  payload: ChatRequest,
+  signal?: AbortSignal,
+): Promise<ChatResponse> {
+  const response = await fetch("/api/chat", {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!response.ok) {
+    const retryAfter =
+      response.status === 429 ? parseRetryAfter(response.headers.get("Retry-After")) : undefined;
+    throw new ApiError(await parseErrorDetail(response), response.status, retryAfter);
+  }
+  return (await response.json()) as ChatResponse;
 }

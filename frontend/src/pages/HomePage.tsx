@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AlertCircle, Gamepad2, RefreshCw, Search, X } from "lucide-react";
 import { fetchGameFacets, fetchGames, fetchPortalConfig } from "../lib/api";
 import type {
@@ -9,6 +9,7 @@ import type {
   PortalStoreChip,
   SortOption,
 } from "../types/api";
+import { ChatWidget } from "../components/ChatWidget";
 import { Footer } from "../components/Footer";
 import { GameCard } from "../components/GameCard";
 import { HowWeSortPopover } from "../components/HowWeSortPopover";
@@ -98,6 +99,8 @@ export function HomePage() {
   const [facets, setFacets] = useState<GameFacetsResponse | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [scopedGame, setScopedGame] = useState<GameItem | null>(null);
 
   const requestCounterRef = useRef(0);
   const loadedCountRef = useRef(PAGE_SIZE);
@@ -112,6 +115,24 @@ export function HomePage() {
   const games = loading ? [] : pageState.items;
   const total = loading ? 0 : pageState.total;
   const error = loading ? null : pageState.error;
+
+  const allowedClaimUrls = useMemo(() => {
+    const urls = new Set<string>();
+    for (const item of pageState.items) {
+      if (item.claim_url) {
+        urls.add(item.claim_url);
+      }
+    }
+    if (scopedGame?.claim_url) {
+      urls.add(scopedGame.claim_url);
+    }
+    return urls;
+  }, [pageState.items, scopedGame]);
+
+  const handleAskAboutGame = (game: GameItem) => {
+    setScopedGame(game);
+    setChatOpen(true);
+  };
 
   useEffect(() => {
     loadedCountRef.current = Math.min(50, Math.max(PAGE_SIZE, pageState.items.length));
@@ -674,7 +695,12 @@ export function HomePage() {
           <>
             <div className="mt-6 grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
               {games.map((game) => (
-                <GameCard key={game.id} game={game} gamerpowerUrl={gamerpowerUrl} />
+                <GameCard
+                  key={game.id}
+                  game={game}
+                  gamerpowerUrl={gamerpowerUrl}
+                  onAskAboutGame={handleAskAboutGame}
+                />
               ))}
             </div>
 
@@ -695,6 +721,15 @@ export function HomePage() {
       </main>
 
       <Footer config={config} />
+
+      <ChatWidget
+        open={chatOpen}
+        onOpenChange={setChatOpen}
+        scopedGame={scopedGame}
+        onClearScopedGame={() => setScopedGame(null)}
+        sampleGameTitle={games[0]?.title ?? null}
+        allowedClaimUrls={allowedClaimUrls}
+      />
     </div>
   );
 }
