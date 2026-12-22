@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
-import { AlertCircle, Gamepad2, RefreshCw, Search, Shield, X } from "lucide-react";
+import { AlertCircle, Gamepad2, RefreshCw, Search, X } from "lucide-react";
 import { fetchGames, fetchPortalConfig } from "../lib/api";
 import type {
   GameItem,
@@ -286,13 +285,6 @@ export function HomePage() {
                 <span className="font-medium text-slate-300">Not checked yet</span>
               )}
             </div>
-            <Link
-              to="/admin"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-medium text-slate-200 transition-colors hover:border-slate-500 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
-            >
-              <Shield className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-              Admin
-            </Link>
           </div>
         </div>
 

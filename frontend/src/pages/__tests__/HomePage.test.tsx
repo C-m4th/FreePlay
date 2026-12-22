@@ -122,7 +122,11 @@ describe("HomePage", () => {
     const gamesCalls = fetchMock.mock.calls.filter(([u]) => String(u).startsWith("/api/games"));
     expect(String(gamesCalls[0][0])).toContain("sort=best");
 
-    // Footer shows GamerPower & Telegram, hides unset Discord link.
+    // Header hides Admin button; footer carries a subtle Admin link.
+    const header = screen.getByRole("banner");
+    expect(within(header).queryByRole("link", { name: /Admin/i })).not.toBeInTheDocument();
+
+    // Footer shows GamerPower, Telegram, subtle Admin link; hides unset Discord link.
     const footer = screen.getByRole("contentinfo");
     expect(within(footer).getByRole("link", { name: /GamerPower/i })).toHaveAttribute(
       "href",
@@ -132,6 +136,7 @@ describe("HomePage", () => {
       "href",
       "https://t.me/FreePlayAlerts",
     );
+    expect(within(footer).getByRole("link", { name: "Admin" })).toHaveAttribute("href", "/admin");
     expect(within(footer).queryByRole("link", { name: /Discord Server/i })).not.toBeInTheDocument();
   });
 
