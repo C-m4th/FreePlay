@@ -28,13 +28,17 @@ function BannerFallback({ storeDisplay }: { storeDisplay: string }) {
  * Displays one giveaway purely from backend-computed GameRead display fields.
  * Zero HTML injection, strict HTTPS claim links, and local SVG image fallback.
  */
+const LONG_SUMMARY_THRESHOLD = 200;
+
 export function GameCard({ game, gamerpowerUrl }: GameCardProps) {
   const [imageFailed, setImageFailed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const safeImageUrl = !imageFailed && isSafeImageSrc(game.image_url) ? game.image_url : null;
   const safeClaimUrl = isSafeHttpsUrl(game.claim_url) ? game.claim_url : null;
   const safeGamerpowerUrl = isSafeHttpsUrl(gamerpowerUrl)
     ? gamerpowerUrl
     : "https://www.gamerpower.com";
+  const isLongSummary = game.summary_display.length > LONG_SUMMARY_THRESHOLD;
 
   const categoryBadgeClasses = game.needs_base_game
     ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
@@ -52,6 +56,7 @@ export function GameCard({ game, gamerpowerUrl }: GameCardProps) {
             src={safeImageUrl}
             alt={game.title}
             loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setImageFailed(true)}
             className="h-full w-full object-cover"
@@ -92,7 +97,7 @@ export function GameCard({ game, gamerpowerUrl }: GameCardProps) {
 
         <CountdownTimer endDateIso={game.end_date_iso} endDateDisplay={game.end_date_display} />
 
-        <div className="flex-1 space-y-2 rounded-lg border border-slate-800/90 bg-slate-950/60 p-3">
+        <div className="space-y-2 rounded-lg border border-slate-800/90 bg-slate-950/60 p-3">
           <div className="flex items-center justify-between gap-2">
             <span
               className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${summaryBadgeClasses}`}
@@ -105,7 +110,23 @@ export function GameCard({ game, gamerpowerUrl }: GameCardProps) {
               {game.summary_badge}
             </span>
           </div>
-          <p className="text-sm leading-relaxed text-slate-300">{game.summary_display}</p>
+          <p
+            className={`text-sm leading-relaxed text-slate-300 ${
+              isLongSummary && !expanded ? "line-clamp-4" : ""
+            }`}
+          >
+            {game.summary_display}
+          </p>
+          {isLongSummary && (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((prev) => !prev)}
+              className="text-xs font-medium text-emerald-400 underline-offset-2 hover:text-emerald-300 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 rounded-sm"
+            >
+              {expanded ? "Show less" : "Read more"}
+            </button>
+          )}
           <p className="text-[11px] leading-snug text-slate-500">{game.summary_label}</p>
         </div>
 

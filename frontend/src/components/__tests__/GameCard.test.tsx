@@ -63,6 +63,9 @@ describe("GameCard", () => {
 
     const img = screen.getByAltText("Orbit Drift (Steam) Giveaway");
     expect(img).toHaveAttribute("referrerpolicy", "no-referrer");
+    expect(img).toHaveAttribute("loading", "lazy");
+    expect(img).toHaveAttribute("decoding", "async");
+    expect(screen.queryByRole("button", { name: "Read more" })).not.toBeInTheDocument();
 
     const claim = screen.getByRole("link", { name: /Claim Now/i });
     expect(claim).toHaveAttribute("href", "https://www.gamerpower.com/open/orbit-drift");
@@ -129,5 +132,27 @@ describe("GameCard", () => {
     expect(container.querySelector("script")).toBeNull();
     expect(screen.queryByRole("link", { name: /Claim Now/i })).not.toBeInTheDocument();
     expect(screen.getByText("Link unavailable")).toBeInTheDocument();
+  });
+
+  it("clamps long summaries to 4 lines with accessible Read more toggle keeping label visible", () => {
+    const longSummary =
+      "Explore sprawling floating islands, craft modular skyships from salvaged relics, and team up with friends for cooperative expeditions across changing weather patterns while uncovering ancient ruins and unlocking cosmetic ship liveries over dozens of hours.";
+    const game = makeGame({ summary_display: longSummary });
+    render(<GameCard game={game} gamerpowerUrl="https://www.gamerpower.com" />);
+
+    const summaryEl = screen.getByText(longSummary);
+    expect(summaryEl.className).toContain("line-clamp-4");
+    expect(screen.getByText(AI_LABEL)).toBeInTheDocument();
+
+    const toggle = screen.getByRole("button", { name: "Read more" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+
+    expect(summaryEl.className).not.toContain("line-clamp-4");
+    expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.getByText(AI_LABEL)).toBeInTheDocument();
   });
 });
