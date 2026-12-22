@@ -177,3 +177,107 @@ def test_chat_accepts_unicode_sinhala_question(
     body = response.json()
     assert body["game_ids"] == [game.id]
     assert body["disclaimer"] and body["answer"].endswith(body["disclaimer"])
+
+
+def test_chat_starter_prompts_offline_and_specs_not_in_metadata(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    """All 5 portal starter prompts answer offline; technical specs return not_in_metadata."""
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    soon = make_game(
+        db_session,
+        id=301,
+        title="Orbit Drift (Steam) Giveaway",
+        normalized_title="orbit drift",
+        store="steam",
+        worth="$14.99",
+        end_date=now + timedelta(hours=4),
+        min_specs=None,
+    )
+    later = make_game(
+        db_session,
+        id=302,
+        title="Meadow Keep (Epic Games) Giveaway",
+        normalized_title="meadow keep",
+        store="epic",
+        source_id="gp-302",
+        claim_url="https://www.gamerpower.com/open/meadow-keep",
+        worth="$19.99",
+        end_date=now + timedelta(days=5),
+    )
+    dlc = make_game(
+        db_session,
+        id=303,
+        title="Star Guild: Winter Pack DLC Giveaway",
+        normalized_title="star guild winter pack dlc",
+        store="epic",
+        source_id="gp-303",
+        claim_url="https://www.gamerpower.com/open/star-guild-winter-pack",
+        description_raw="Requires the base game Star Guild on Epic Games Store.",
+        worth="$5.99",
+        end_date=now + timedelta(hours=1),
+        min_specs=None,
+    )
+    db_session.commit()
+
+    # 1. Ending soonest full games excludes DLC and orders Orbit Drift before Meadow Keep.
+    ending = client.post("/api/chat", json={"question": "Which full games end soonest?"}).json()
+    assert ending["status"] == "answered"
+    assert ending["answer"].index(soon.title) < ending["answer"].index(later.title)
+    assert dlc.title not in ending["answer"]
+
+    # 2. Normal price
+    price = client.post(
+        "/api/chat",
+        json={"question": f"What is the normal price of {soon.title}?", "game_id": soon.id},
+    ).json()
+    assert price["status"] == "answered"
+    assert "$14.99" in price["answer"]
+
+    # 3. Full game or DLC
+    cat_full = client.post(
+        "/api/chat",
+        json={"question": f"Is {soon.title} a full game or DLC?", "game_id": soon.id},
+    ).json()
+    assert cat_full["status"] == "answered"
+    assert "Full game" in cat_full["answer"]
+
+    cat_dlc = client.post(
+        "/api/chat",
+        json={"question": f"Is {dlc.title} a full game or DLC?", "game_id": dlc.id},
+    ).json()
+    assert cat_dlc["status"] == "answered"
+    assert "DLC" in cat_dlc["answer"]
+
+    # 4. Base game requirement
+    base_yes = client.post(
+        "/api/chat",
+        json={"question": f"Does {dlc.title} need a base game?", "game_id": dlc.id},
+    ).json()
+    assert base_yes["status"] == "answered"
+    assert "requires a base game" in base_yes["answer"].lower()
+
+    base_no = client.post(
+        "/api/chat",
+        json={"question": f"Does {soon.title} need a base game?", "game_id": soon.id},
+    ).json()
+    assert base_no["status"] == "answered"
+    assert base_no["answer"].lower().startswith("no")
+
+    # 5. End date
+    end_q = client.post(
+        "/api/chat",
+        json={"question": f"When does {soon.title} end?", "game_id": soon.id},
+    ).json()
+    assert end_q["status"] == "answered"
+    assert format_end_date(soon.end_date) in end_q["answer"]
+
+    # Specs question returns not_in_metadata.
+    specs = client.post(
+        "/api/chat",
+        json={"question": "What GPU and RAM do I need?", "game_id": soon.id},
+    ).json()
+    assert specs["status"] == "not_in_metadata"

@@ -1,11 +1,12 @@
 """Deterministic template fallbacks used when Gemini is unavailable or rejected."""
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 
 from app.ai.guardrails import REMOVED_MARKER, sanitize_untrusted_text
 from app.ai.schemas import GameSummaryOutput, QAAnswerOutput
+from app.core.ranking import OfferClassification, classify_offer
 from app.models.game import Game
 
 OFF_TOPIC_MESSAGE = (
@@ -58,6 +59,19 @@ _STORE_KEYWORDS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 _INTENT_SPECS = re.compile(r"\b(specs?|requirements?|ram|gpu|cpu|graphics card|run on)\b", re.IGNORECASE)
+_INTENT_BASE_GAME = re.compile(
+    r"\b(base\s+game|requires?\b.{0,20}\bbase|needs?\b.{0,20}\bbase)\b",
+    re.IGNORECASE,
+)
+_INTENT_CATEGORY = re.compile(
+    r"\b(full\s+games?|dlc|add-?ons?|keys?|playtests?|betas?|trials?|early\s+access|category|offer\s+type)\b",
+    re.IGNORECASE,
+)
+_INTENT_ENDING_SOON = re.compile(
+    r"\b(end(?:s|ing)?\s+soon(?:est)?|expir(?:e|es|ing)\s+soon(?:est)?|soonest\s+to\s+(?:end|expire))\b",
+    re.IGNORECASE,
+)
+_FULL_GAME_FILTER_RE = re.compile(r"\bfull\s+games?\b", re.IGNORECASE)
 _INTENT_END = re.compile(
     r"\b(when|ends?|ending|expire\w*|until|deadline|how long|last)\b", re.IGNORECASE
 )
@@ -262,7 +276,12 @@ def _answered(text: str, cited: list[str]) -> QAAnswerOutput:
     )
 
 
-def _answer_single_game(question: str, game: Game) -> QAAnswerOutput:
+def _answer_single_game(
+    question: str,
+    game: Game,
+    *,
+    classification: OfferClassification | None = None,
+) -> QAAnswerOutput:
     title = _safe_title(game)
 
     if _INTENT_SPECS.search(question):
@@ -271,6 +290,25 @@ def _answer_single_game(question: str, game: Game) -> QAAnswerOutput:
         if not specs:
             return _not_in_metadata(title)
         return _answered(f"Minimum specs listed for {title}: {specs}", ["min_specs"])
+
+    if _INTENT_BASE_GAME.search(question):
+        cls = classification or classify_offer(game)
+        if cls.needs_base_game:
+            return _answered(
+                f"Yes, {title} requires a base game ({cls.short_label}). "
+                "Please check the official store page for the required title.",
+                ["category_label", "needs_base_game"],
+            )
+        if cls.category == "store_content":
+            return _answered(
+                f"No base game requirement is confirmed in the listed metadata for {title} "
+                f"({cls.short_label}); please check the official store page.",
+                ["category_label", "needs_base_game"],
+            )
+        return _answered(
+            f"No — {title} is listed as {cls.short_label}, not DLC requiring a base game.",
+            ["category", "category_label", "needs_base_game"],
+        )
 
     if _INTENT_END.search(question):
         end = format_end_date(game.end_date)
@@ -288,6 +326,19 @@ def _answer_single_game(question: str, game: Game) -> QAAnswerOutput:
             f"{title} is free on {resolve_display_store_name(game.store, game.title)}. "
             f"Claim it from the official listing: {game.claim_url}",
             ["store", "claim_url"],
+        )
+
+    if _INTENT_CATEGORY.search(question):
+        cls = classification or classify_offer(game)
+        store_name = resolve_display_store_name(game.store, game.title)
+        if cls.needs_base_game:
+            return _answered(
+                f"{title} is listed as {cls.short_label} on {store_name}. It requires a base game.",
+                ["category", "category_label", "needs_base_game"],
+            )
+        return _answered(
+            f"{title} is listed as {cls.short_label} on {store_name}.",
+            ["category", "category_label"],
         )
 
     if _INTENT_GENRE.search(question):
@@ -313,12 +364,58 @@ def _answer_single_game(question: str, game: Game) -> QAAnswerOutput:
     return _not_in_metadata(title)
 
 
-def _answer_catalog(question: str, games: list[Game]) -> QAAnswerOutput:
+def _answer_catalog(
+    question: str,
+    games: list[Game],
+    *,
+    classifications: Mapping[int, OfferClassification] | None = None,
+) -> QAAnswerOutput:
     question_words = f" {_norm_words(question)} "
     for game in games:
         title_words = _norm_words(game.title or "")
         if title_words and f" {title_words} " in question_words:
-            return _answer_single_game(question, game)
+            cls = classifications.get(game.id) if classifications is not None else None
+            return _answer_single_game(question, game, classification=cls)
+
+    if _INTENT_ENDING_SOON.search(question):
+        want_full = bool(_FULL_GAME_FILTER_RE.search(question))
+        pool = [
+            g
+            for g in games
+            if (not want_full)
+            or (
+                (classifications.get(g.id) if classifications is not None else None)
+                or classify_offer(g)
+            ).category
+            == "full_game_store"
+        ]
+        with_end = [g for g in pool if g.end_date is not None]
+        with_end.sort(
+            key=lambda g: (
+                g.end_date.replace(tzinfo=UTC)
+                if g.end_date.tzinfo is None
+                else g.end_date.astimezone(UTC),
+                g.id,
+            )
+        )
+        if not with_end:
+            msg = (
+                "No active full games with a listed end date are available right now."
+                if want_full
+                else "No active giveaways with a listed end date are available right now."
+            )
+            return QAAnswerOutput(status="not_in_metadata", answer=msg, cited_fields=[])
+        entries: list[str] = []
+        for game in with_end[:5]:
+            entries.append(
+                f"{_safe_title(game)} on {resolve_display_store_name(game.store, game.title)} "
+                f"(ends {format_end_date(game.end_date)})"
+            )
+        prefix = "Ending soonest (full games): " if want_full else "Ending soonest: "
+        return _answered(
+            prefix + "; ".join(entries) + ".",
+            ["title", "store", "end_date", "category"],
+        )
 
     selected = games
     for slug, pattern in _STORE_KEYWORDS:
@@ -356,10 +453,12 @@ def build_fallback_answer(
     games: list[Game],
     *,
     game_scoped: bool = False,
+    classifications: Mapping[int, OfferClassification] | None = None,
 ) -> QAAnswerOutput:
     """Deterministic grounded answer built only from structured game fields."""
     if not games:
         return QAAnswerOutput(status="not_in_metadata", answer=NO_CONTEXT_MESSAGE)
     if game_scoped:
-        return _answer_single_game(question, games[0])
-    return _answer_catalog(question, games)
+        cls = classifications.get(games[0].id) if classifications is not None else None
+        return _answer_single_game(question, games[0], classification=cls)
+    return _answer_catalog(question, games, classifications=classifications)

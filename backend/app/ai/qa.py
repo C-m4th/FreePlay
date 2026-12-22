@@ -43,7 +43,9 @@ from app.ai.prompts import (
 from app.ai.schemas import QAAnswerOutput, parse_strict_json
 from app.ai.telemetry import log_ai_call
 from app.core.config import Settings
+from app.core.ranking import classify_offer
 from app.core.repositories import GameRepository
+from app.core.visibility import VisibilityContext
 from app.models.game import Game
 
 TASK_TYPE = "chat"
@@ -429,6 +431,10 @@ class GroundedQA:
             game = GameRepository.get_by_id(session, game_id)
             if game is None:
                 raise GameNotFoundError(f"Game {game_id} not found")
+            vis = VisibilityContext.load(session)
+            classifications = {
+                game.id: classify_offer(game, api_type=vis.get_api_type(game))
+            }
             all_active = [game]
             detail_games = [game]
             catalog_index: list[dict[str, Any]] | None = None
@@ -474,7 +480,12 @@ class GroundedQA:
 
         fallback_games = detail_games + [g for g in all_active if g not in detail_games]
         if not self._client.is_configured:
-            fallback = build_fallback_answer(q, fallback_games, game_scoped=scoped)
+            fallback = build_fallback_answer(
+                q,
+                fallback_games,
+                game_scoped=scoped,
+                classifications=classifications,
+            )
             return self._finish(
                 session,
                 started=started,
@@ -487,7 +498,10 @@ class GroundedQA:
                 game_ids=game_ids,
             )
 
-        metadata_list = [build_game_metadata(g)[0] for g in detail_games]
+        metadata_list = [
+            build_game_metadata(g, classification=classifications.get(g.id))[0]
+            for g in detail_games
+        ]
         model_name = self._client.model_name
         try:
             raw = await self._client.generate_json(
@@ -507,7 +521,12 @@ class GroundedQA:
                 catalog_index=catalog_index,
             )
         except AIError as exc:
-            fallback = build_fallback_answer(q, fallback_games, game_scoped=scoped)
+            fallback = build_fallback_answer(
+                q,
+                fallback_games,
+                game_scoped=scoped,
+                classifications=classifications,
+            )
             return self._finish(
                 session,
                 started=started,

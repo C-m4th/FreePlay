@@ -23,6 +23,9 @@ CitationField = Literal[
     "source_attribution",
     "status",
     "ai_genre_tags",
+    "category",
+    "category_label",
+    "needs_base_game",
 ]
 
 ALLOWED_CITATION_FIELDS: tuple[str, ...] = (
@@ -38,6 +41,9 @@ ALLOWED_CITATION_FIELDS: tuple[str, ...] = (
     "source_attribution",
     "status",
     "ai_genre_tags",
+    "category",
+    "category_label",
+    "needs_base_game",
 )
 
 _TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 &'\-]{0,31}$")
@@ -110,7 +116,7 @@ class QAAnswerOutput(BaseModel):
 
     status: Literal["answered", "not_in_metadata", "off_topic"]
     answer: str = Field(min_length=1, max_length=800)
-    cited_fields: list[CitationField] = Field(default_factory=list, max_length=12)
+    cited_fields: list[CitationField] = Field(default_factory=list, max_length=15)
 
 
 _FENCE_RE = re.compile(r"^```(?:json|JSON)?\s*\n?(.*?)\n?```$", re.DOTALL)

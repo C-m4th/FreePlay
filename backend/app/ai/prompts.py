@@ -54,7 +54,11 @@ QA_SYSTEM_INSTRUCTION = (
 )
 
 
-def build_game_metadata(game: Game) -> tuple[dict[str, Any], bool]:
+def build_game_metadata(
+    game: Game,
+    *,
+    classification: OfferClassification | None = None,
+) -> tuple[dict[str, Any], bool]:
     """Return sanitized metadata (keys == citation fields) and an injection flag."""
     description, desc_flag = sanitize_untrusted_text(
         game.description_raw or "", MAX_DESCRIPTION_CHARS
@@ -75,6 +79,10 @@ def build_game_metadata(game: Game) -> tuple[dict[str, Any], bool]:
         "status": game.status,
         "ai_genre_tags": list(game.ai_genre_tags or []),
     }
+    if classification is not None:
+        metadata["category"] = classification.category
+        metadata["category_label"] = classification.short_label
+        metadata["needs_base_game"] = classification.needs_base_game
     return metadata, (desc_flag or title_flag or specs_flag)
 
 
