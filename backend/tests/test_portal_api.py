@@ -637,14 +637,33 @@ def test_spa_serving_fallback_and_api_404_isolation(
         assert post_route.status_code == 200
         assert post_route.json() == {"ok": True}
 
-        root = spa_client.get("/")
+        root = spa_client.get("/", headers={"Accept": "text/html"})
         assert root.status_code == 200
         assert "FreePlay SPA" in root.text
         assert root.headers["content-security-policy"] == PORTAL_CSP
 
-        admin_route = spa_client.get("/admin/login")
+        admin_route = spa_client.get("/admin/login", headers={"Accept": "text/html"})
         assert admin_route.status_code == 200
         assert "FreePlay SPA" in admin_route.text
+
+        # Non-HTML requests or file-extension paths must NOT receive index.html.
+        admin_json = spa_client.get("/admin/login", headers={"Accept": "application/json"})
+        assert admin_json.status_code == 404
+        assert "FreePlay SPA" not in admin_json.text
+
+        devtools_probe = spa_client.get("/.well-known/appspecific/com.chrome.devtools.json")
+        assert devtools_probe.status_code == 404
+        devtools_html = spa_client.get(
+            "/.well-known/appspecific/com.chrome.devtools.json",
+            headers={"Accept": "text/html"},
+        )
+        assert devtools_html.status_code == 404
+
+        missing_asset = spa_client.get("/assets/missing.js")
+        assert missing_asset.status_code == 404
+
+        missing_ext = spa_client.get("/missing.json", headers={"Accept": "text/html"})
+        assert missing_ext.status_code == 404
 
         asset = spa_client.get("/assets/app.js")
         assert asset.status_code == 200

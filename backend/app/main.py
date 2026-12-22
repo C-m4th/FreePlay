@@ -37,7 +37,15 @@ PORTAL_CSP = (
     "form-action 'self'; "
     "frame-ancestors 'none'"
 )
-_RESERVED_SPA_PREFIXES = ("api", "health", "docs", "redoc", "openapi.json")
+_RESERVED_SPA_PREFIXES = (
+    "api",
+    "health",
+    "docs",
+    "redoc",
+    "openapi.json",
+    ".well-known",
+    "assets",
+)
 
 
 def _validate_startup_jwt_secret(settings: Settings) -> None:
@@ -76,6 +84,9 @@ def _register_spa_routes(application: FastAPI, dist_dir: Path) -> None:
             candidate = (resolved_dist / clean_path).resolve()
             if candidate.is_relative_to(resolved_dist) and candidate.is_file():
                 return FileResponse(candidate)
+        accept = (request.headers.get("accept") or "").lower()
+        if "text/html" not in accept or Path(clean_path).suffix != "":
+            return await http_exception_handler(request, exc)
         return FileResponse(index_file)
 
 
