@@ -17,7 +17,9 @@ from app.ai.fallback import (
 )
 from app.core.config import Settings, get_settings
 from app.core.display import (
+    PORTAL_CATEGORY_TABS,
     PRIMARY_NAMED_STORE_SLUGS,
+    PRIMARY_STORE_CHIPS,
     escape_sql_like,
     resolve_effective_store_bucket,
     resolve_summary_display_fields,
@@ -368,6 +370,156 @@ class GameRepository:
         return changed
 
     @staticmethod
+    def _matches_search_query(item: RankedOffer, clean_search: str) -> bool:
+        """Return True when lowercased ``clean_search`` appears literally in display fields."""
+        if not clean_search:
+            return True
+        row = item.game
+        summary_text, _is_fb, _label, _badge = resolve_summary_display_fields(
+            title=row.title,
+            store=row.store,
+            genres=row.genres or [],
+            end_date=row.end_date,
+            ai_summary=row.ai_summary,
+            ai_is_fallback=bool(row.ai_is_fallback),
+            offer_category=item.classification.category,
+            needs_base_game=item.classification.needs_base_game,
+        )
+        haystack = " ".join(
+            (
+                row.title or "",
+                resolve_display_store_name(row.store, row.title),
+                " ".join(row.genres or []),
+                " ".join(row.ai_genre_tags or []),
+                item.classification.short_label,
+                summary_text,
+            )
+        ).lower()
+        return clean_search in haystack
+
+    @staticmethod
+    def _matches_store_filter(
+        row: Game,
+        canonical_store: str | None,
+        *,
+        allow_other_store_bucket: bool,
+    ) -> bool:
+        if not canonical_store:
+            return True
+        if allow_other_store_bucket and canonical_store == "other":
+            return resolve_effective_store_bucket(row.store, row.title) not in PRIMARY_NAMED_STORE_SLUGS
+        if canonical_store == "microsoft":
+            return row.store == "microsoft" or (
+                row.store in GENERIC_STORES and has_xbox_title_tag(row.title)
+            )
+        if canonical_store in TITLE_DERIVABLE_STORES:
+            return (
+                row.store == canonical_store
+                or resolve_display_store_slug(row.store, row.title) == canonical_store
+            )
+        return row.store == canonical_store
+
+    @staticmethod
+    def get_game_facets(
+        session: Session,
+        *,
+        store: str | None = None,
+        categories: Sequence[str] | None = None,
+        search: str | None = None,
+        now: datetime | None = None,
+        settings: Settings | None = None,
+    ) -> dict[str, Any]:
+        """Compute portal category-tab and store-chip facet counts via shared visibility rules."""
+        eff_settings = settings if settings is not None else get_settings()
+        visibility = VisibilityContext.load(session, now=now)
+        all_active = list(session.scalars(select(Game).where(Game.status == "active")).all())
+        visible = visibility.filter_games(all_active)
+
+        api_types: dict[int, str | None] = {}
+        listed_times: dict[int, datetime] = {}
+        listed_time_sources: dict[int, str] = {}
+        for row in visible:
+            api_types[row.id] = visibility.get_api_type(row)
+            listed_dt, listed_src = visibility.get_listed_time(row)
+            listed_times[row.id] = listed_dt
+            listed_time_sources[row.id] = listed_src
+
+        ranked = rank_offers(
+            visible,
+            now=visibility.now,
+            mode=eff_settings.list_sort_mode,
+            order_within_rank=eff_settings.list_order_within_rank,
+            store_tiebreak=eff_settings.list_store_tiebreak_list,
+            rank_order=eff_settings.offer_rank_order_list,
+            api_types=api_types,
+            listed_times=listed_times,
+            listed_time_sources=listed_time_sources,
+            exclude_non_games=True,
+            log_unclassified=False,
+        )
+
+        clean_search = (search or "").strip().lower()
+        if clean_search:
+            ranked = [
+                item
+                for item in ranked
+                if GameRepository._matches_search_query(item, clean_search)
+            ]
+
+        canonical_store: str | None = None
+        if store is not None and store.strip():
+            canonical_store = canonicalize_store_filter(store)
+        target_cats = {c.strip().lower() for c in (categories or ()) if c and c.strip()}
+
+        store_filtered = [
+            item
+            for item in ranked
+            if GameRepository._matches_store_filter(
+                item.game,
+                canonical_store,
+                allow_other_store_bucket=True,
+            )
+        ]
+        category_counts: dict[str, int] = {}
+        for tab in PORTAL_CATEGORY_TABS:
+            tab_id = str(tab["id"])
+            tab_cats = set(tab["categories"])  # type: ignore[arg-type]
+            if not tab_cats:
+                category_counts[tab_id] = len(store_filtered)
+            else:
+                category_counts[tab_id] = sum(
+                    1 for item in store_filtered if item.classification.category in tab_cats
+                )
+
+        cat_filtered = (
+            [item for item in ranked if item.classification.category in target_cats]
+            if target_cats
+            else ranked
+        )
+        store_counts: dict[str, int] = {"all": len(cat_filtered)}
+        for slug, _label in PRIMARY_STORE_CHIPS:
+            store_counts[slug] = sum(
+                1
+                for item in cat_filtered
+                if GameRepository._matches_store_filter(
+                    item.game,
+                    slug,
+                    allow_other_store_bucket=True,
+                )
+            )
+
+        exact_total = sum(
+            1
+            for item in store_filtered
+            if (not target_cats or item.classification.category in target_cats)
+        )
+        return {
+            "total": exact_total,
+            "categories": category_counts,
+            "stores": store_counts,
+        }
+
+    @staticmethod
     def list_ranked_games(
         session: Session,
         *,
@@ -485,32 +637,11 @@ class GameRepository:
 
         clean_search = (search or "").strip().lower()
         if clean_search:
-            matched: list[RankedOffer] = []
-            for item in ranked:
-                row = item.game
-                summary_text, _is_fb, _label, _badge = resolve_summary_display_fields(
-                    title=row.title,
-                    store=row.store,
-                    genres=row.genres or [],
-                    end_date=row.end_date,
-                    ai_summary=row.ai_summary,
-                    ai_is_fallback=bool(row.ai_is_fallback),
-                    offer_category=item.classification.category,
-                    needs_base_game=item.classification.needs_base_game,
-                )
-                haystack = " ".join(
-                    (
-                        row.title or "",
-                        resolve_display_store_name(row.store, row.title),
-                        " ".join(row.genres or []),
-                        " ".join(row.ai_genre_tags or []),
-                        item.classification.short_label,
-                        summary_text,
-                    )
-                ).lower()
-                if clean_search in haystack:
-                    matched.append(item)
-            ranked = matched
+            ranked = [
+                item
+                for item in ranked
+                if GameRepository._matches_search_query(item, clean_search)
+            ]
 
         category_counts: dict[str, int] = {}
         for item in ranked:

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AlertCircle, Gamepad2, RefreshCw, Search, X } from "lucide-react";
-import { fetchGames, fetchPortalConfig } from "../lib/api";
+import { fetchGameFacets, fetchGames, fetchPortalConfig } from "../lib/api";
 import type {
+  GameFacetsResponse,
   GameItem,
   PortalCategoryTab,
   PortalConfig,
@@ -93,6 +94,7 @@ export function HomePage() {
     total: 0,
     error: null,
   });
+  const [facets, setFacets] = useState<GameFacetsResponse | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
 
@@ -136,18 +138,28 @@ export function HomePage() {
     const controller = new AbortController();
     const reqId = ++requestCounterRef.current;
 
-    fetchGames(
-      {
-        store: selectedStore,
-        category: categoryParam,
-        sort: sortOption,
-        q: activeQuery || null,
-        limit: PAGE_SIZE,
-        offset: 0,
-      },
-      controller.signal,
-    )
-      .then((page) => {
+    Promise.all([
+      fetchGames(
+        {
+          store: selectedStore,
+          category: categoryParam,
+          sort: sortOption,
+          q: activeQuery || null,
+          limit: PAGE_SIZE,
+          offset: 0,
+        },
+        controller.signal,
+      ),
+      fetchGameFacets(
+        {
+          store: selectedStore,
+          category: categoryParam,
+          q: activeQuery || null,
+        },
+        controller.signal,
+      ).catch(() => null),
+    ])
+      .then(([page, facetData]) => {
         if (reqId !== requestCounterRef.current) {
           return;
         }
@@ -157,6 +169,9 @@ export function HomePage() {
           total: page.total,
           error: null,
         });
+        if (facetData && facetData.categories && facetData.stores) {
+          setFacets(facetData);
+        }
       })
       .catch((err: unknown) => {
         if (
@@ -250,6 +265,21 @@ export function HomePage() {
     selectedTabId !== "all" || selectedStore !== null || activeQuery.length > 0;
   const hasMore = games.length < total;
   const gamerpowerUrl = config?.gamerpower_url ?? "https://www.gamerpower.com";
+  const activeStoreChip = stores.find((chip) => chip.slug === selectedStore) ?? null;
+
+  const altCategorySuggestions =
+    facets && selectedTabId !== "all"
+      ? categories.filter(
+          (tab) =>
+            tab.id !== "all" && tab.id !== activeTab.id && (facets.categories?.[tab.id] ?? 0) > 0,
+        )
+      : [];
+  const altStoreSuggestions =
+    facets && selectedStore !== null && altCategorySuggestions.length === 0
+      ? stores.filter(
+          (chip) => chip.slug !== selectedStore && (facets.stores?.[chip.slug] ?? 0) > 0,
+        )
+      : [];
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
@@ -307,6 +337,7 @@ export function HomePage() {
           >
             {categories.map((tab) => {
               const active = tab.id === activeTab.id;
+              const count = facets?.categories?.[tab.id];
               return (
                 <button
                   key={tab.id}
@@ -320,7 +351,7 @@ export function HomePage() {
                       : "bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white"
                   }`}
                 >
-                  {tab.label}
+                  {typeof count === "number" ? `${tab.label} (${count})` : tab.label}
                 </button>
               );
             })}
@@ -397,10 +428,13 @@ export function HomePage() {
                   : "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500 hover:text-white"
               }`}
             >
-              All stores
+              {typeof facets?.stores?.all === "number"
+                ? `All stores (${facets.stores.all})`
+                : "All stores"}
             </button>
             {stores.map((chip) => {
               const active = selectedStore === chip.slug;
+              const count = facets?.stores?.[chip.slug];
               return (
                 <button
                   key={chip.slug}
@@ -413,7 +447,7 @@ export function HomePage() {
                       : "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500 hover:text-white"
                   }`}
                 >
-                  {chip.label}
+                  {typeof count === "number" ? `${chip.label} (${count})` : chip.label}
                 </button>
               );
             })}
@@ -466,12 +500,64 @@ export function HomePage() {
         ) : games.length === 0 && !error ? (
           <div className="mt-10 rounded-xl border border-slate-800 bg-slate-900/60 px-6 py-12 text-center">
             <Gamepad2 className="mx-auto mb-3 h-10 w-10 text-slate-600" aria-hidden="true" />
-            <h2 className="text-base font-semibold text-white">No matching giveaways found</h2>
-            <p className="mt-1 text-sm text-slate-400">
-              {hasActiveFilters
-                ? "Try clearing your search or choosing a different category or storefront."
-                : "There are no active free PC game giveaways listed right now. Please check back later."}
-            </p>
+            <h2 className="text-base font-semibold text-white">
+              {activeStoreChip && activeTab.id !== "all"
+                ? `${activeStoreChip.label} has no ${activeTab.label.toLowerCase()} right now.`
+                : activeStoreChip
+                  ? `${activeStoreChip.label} has no active giveaways right now.`
+                  : "No matching giveaways found"}
+            </h2>
+            {altCategorySuggestions.length > 0 && activeStoreChip ? (
+              <div className="mt-3 space-y-3">
+                <p className="text-sm text-slate-400">
+                  {activeStoreChip.label} has{" "}
+                  {altCategorySuggestions
+                    .map((tab) => `${facets?.categories[tab.id] ?? 0} in ${tab.label}`)
+                    .join(", ")}
+                  .
+                </p>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {altCategorySuggestions.map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setSelectedTabId(tab.id)}
+                      className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                    >
+                      View {tab.label} ({facets?.categories[tab.id] ?? 0})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : altStoreSuggestions.length > 0 ? (
+              <div className="mt-3 space-y-3">
+                <p className="text-sm text-slate-400">
+                  Available in other stores:{" "}
+                  {altStoreSuggestions
+                    .map((chip) => `${facets?.stores[chip.slug] ?? 0} on ${chip.label}`)
+                    .join(", ")}
+                  .
+                </p>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {altStoreSuggestions.map((chip) => (
+                    <button
+                      key={chip.slug}
+                      type="button"
+                      onClick={() => setSelectedStore(chip.slug)}
+                      className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                    >
+                      View {chip.label} ({facets?.stores[chip.slug] ?? 0})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <p className="mt-1 text-sm text-slate-400">
+                {hasActiveFilters
+                  ? "Try clearing your search or choosing a different category or storefront."
+                  : "There are no active free PC game giveaways listed right now. Please check back later."}
+              </p>
+            )}
             {hasActiveFilters && (
               <button
                 type="button"

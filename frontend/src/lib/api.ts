@@ -1,4 +1,4 @@
-import type { GameListResponse, PortalConfig, SortOption } from "../types/api";
+import type { GameFacetsResponse, GameListResponse, PortalConfig, SortOption } from "../types/api";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -83,4 +83,31 @@ export async function fetchGames(
     throw new ApiError(await parseErrorDetail(response), response.status);
   }
   return (await response.json()) as GameListResponse;
+}
+
+export async function fetchGameFacets(
+  params: Pick<GamesQueryParams, "store" | "category" | "q">,
+  signal?: AbortSignal,
+): Promise<GameFacetsResponse> {
+  const search = new URLSearchParams();
+  if (params.store && params.store.trim()) {
+    search.set("store", params.store.trim());
+  }
+  if (params.category && params.category.trim()) {
+    search.set("category", params.category.trim());
+  }
+  if (params.q && params.q.trim()) {
+    search.set("q", params.q.trim());
+  }
+  const query = search.toString();
+  const url = query ? `/api/games/facets?${query}` : "/api/games/facets";
+  const response = await fetch(url, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new ApiError(await parseErrorDetail(response), response.status);
+  }
+  return (await response.json()) as GameFacetsResponse;
 }

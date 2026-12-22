@@ -98,6 +98,23 @@ describe("HomePage", () => {
       if (url.startsWith("/api/portal/config")) {
         return jsonResponse(buildConfig({ demo_mode: true, discord_invite_url: null }));
       }
+      if (url.startsWith("/api/games/facets")) {
+        return jsonResponse({
+          total: 2,
+          categories: { all: 2, full_games: 2, keys: 0, dlc: 0, playtests: 0, early_trials: 0 },
+          stores: {
+            all: 2,
+            steam: 2,
+            epic: 0,
+            gog: 0,
+            itch: 0,
+            indiegala: 0,
+            stove: 0,
+            microsoft: 0,
+            other: 0,
+          },
+        });
+      }
       if (url.startsWith("/api/games")) {
         return jsonResponse({
           items: [buildGame(1), buildGame(2)],
@@ -171,31 +188,34 @@ describe("HomePage", () => {
     expect(await screen.findByText("Demo Title 2")).toBeInTheDocument();
     expect(screen.getByText("Showing 2 of 2 active offers")).toBeInTheDocument();
 
+    const lastGamesUrl = () => {
+      const matches = fetchMock.mock.calls
+        .map(([u]) => String(u))
+        .filter((u) => u.startsWith("/api/games?"));
+      return matches[matches.length - 1] ?? "";
+    };
+
     // Category combo tab sends comma-separated categories.
     await user.click(screen.getByRole("tab", { name: "Early access/Trials" }));
     await waitFor(() => {
-      const last = String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0]);
-      expect(last).toContain("category=early_access%2Ctrial_temporary");
+      expect(lastGamesUrl()).toContain("category=early_access%2Ctrial_temporary");
     });
 
     // Store chip 'Microsoft Store' and 'Others'
     await user.click(screen.getByRole("button", { name: "Microsoft Store" }));
     await waitFor(() => {
-      const last = String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0]);
-      expect(last).toContain("store=microsoft");
+      expect(lastGamesUrl()).toContain("store=microsoft");
     });
 
     await user.click(screen.getByRole("button", { name: "Others" }));
     await waitFor(() => {
-      const last = String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0]);
-      expect(last).toContain("store=other");
+      expect(lastGamesUrl()).toContain("store=other");
     });
 
     // Sort selector
     await user.selectOptions(screen.getByLabelText("Sort"), "ending");
     await waitFor(() => {
-      const last = String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0]);
-      expect(last).toContain("sort=ending");
+      expect(lastGamesUrl()).toContain("sort=ending");
     });
 
     // Search form submit
@@ -203,8 +223,7 @@ describe("HomePage", () => {
     await user.type(searchInput, "orbit");
     fireEvent.submit(searchInput.closest("form")!);
     await waitFor(() => {
-      const last = String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0]);
-      expect(last).toContain("q=orbit");
+      expect(lastGamesUrl()).toContain("q=orbit");
     });
   });
 
@@ -215,6 +234,23 @@ describe("HomePage", () => {
       vi.fn(async (input: RequestInfo | URL) => {
         if (String(input).startsWith("/api/portal/config")) {
           return jsonResponse(buildConfig());
+        }
+        if (String(input).startsWith("/api/games/facets")) {
+          return jsonResponse({
+            total: 0,
+            categories: { all: 0, full_games: 0, keys: 0, dlc: 0, playtests: 0, early_trials: 0 },
+            stores: {
+              all: 0,
+              steam: 0,
+              epic: 0,
+              gog: 0,
+              itch: 0,
+              indiegala: 0,
+              stove: 0,
+              microsoft: 0,
+              other: 0,
+            },
+          });
         }
         return jsonResponse({ items: [], total: 0 });
       }),
@@ -238,6 +274,64 @@ describe("HomePage", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("shows facet counts on tabs/chips and guided empty-state buttons apply filters", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/portal/config")) {
+          return jsonResponse(buildConfig());
+        }
+        if (url.startsWith("/api/games/facets")) {
+          return jsonResponse({
+            total: 0,
+            categories: {
+              all: 5,
+              full_games: 0,
+              keys: 2,
+              dlc: 1,
+              playtests: 2,
+              early_trials: 0,
+            },
+            stores: {
+              all: 10,
+              steam: 5,
+              epic: 3,
+              gog: 0,
+              itch: 2,
+              indiegala: 0,
+              stove: 0,
+              microsoft: 0,
+              other: 0,
+            },
+          });
+        }
+        if (url.includes("category=full_game_key")) {
+          return jsonResponse({ items: [buildGame(77, { title: "Steam Key Hero" })], total: 1 });
+        }
+        return jsonResponse({ items: [], total: 0 });
+      }),
+    );
+
+    render(
+      <MemoryRouter>
+        <HomePage />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole("tab", { name: "Keys (2)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Steam (5)" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Steam (5)" }));
+    await user.click(screen.getByRole("tab", { name: "Full games (0)" }));
+
+    expect(await screen.findByText("Steam has no full games right now.")).toBeInTheDocument();
+    const keysBtn = screen.getByRole("button", { name: "View Keys (2)" });
+    await user.click(keysBtn);
+    expect(await screen.findByText("Steam Key Hero")).toBeInTheDocument();
+  });
+
   it("shows error banner with Retry button when API fails and recovers on retry", async () => {
     const user = userEvent.setup();
     let shouldFail = true;
@@ -246,6 +340,23 @@ describe("HomePage", () => {
       vi.fn(async (input: RequestInfo | URL) => {
         if (String(input).startsWith("/api/portal/config")) {
           return jsonResponse(buildConfig());
+        }
+        if (String(input).startsWith("/api/games/facets")) {
+          return jsonResponse({
+            total: 0,
+            categories: { all: 0, full_games: 0, keys: 0, dlc: 0, playtests: 0, early_trials: 0 },
+            stores: {
+              all: 0,
+              steam: 0,
+              epic: 0,
+              gog: 0,
+              itch: 0,
+              indiegala: 0,
+              stove: 0,
+              microsoft: 0,
+              other: 0,
+            },
+          });
         }
         if (shouldFail) {
           return jsonResponse({ detail: "Temporary outage" }, 500);

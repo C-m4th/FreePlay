@@ -661,3 +661,69 @@ def test_spa_serving_fallback_and_api_404_isolation(
 
         traversal = spa_client.get("/..%2Fsecret.txt")
         assert "do-not-expose" not in traversal.text
+
+
+def test_games_facets_counts_match_list_endpoint_and_filters(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    """GET /api/games/facets returns exact tab/store counts matching GET /api/games."""
+    now = utc_now().replace(microsecond=0)
+    games = _seed_slice1_fixture_games(db_session, now)
+
+    # Add intentional expired & non_game rows that facets must exclude.
+    make_game(
+        db_session,
+        id=201,
+        title="Expired Facet Game",
+        normalized_title="expired facet game",
+        store="steam",
+        source="gamerpower",
+        source_id="gp-201",
+        claim_url="https://www.gamerpower.com/open/expired-facet",
+        end_date=now - timedelta(hours=1),
+        first_seen=now - timedelta(days=1),
+    )
+    make_game(
+        db_session,
+        id=202,
+        title="Giveaway Alerts Chrome Extension",
+        normalized_title="giveaway alerts chrome extension",
+        store="pc",
+        source="gamerpower",
+        source_id="gp-202",
+        claim_url="https://www.gamerpower.com/open/ext-facet",
+        first_seen=now,
+    )
+    db_session.commit()
+
+    all_facets = client.get("/api/games/facets")
+    assert all_facets.status_code == 200
+    body = all_facets.json()
+    assert body["total"] == len(games)
+    assert body["categories"]["all"] == len(games)
+    assert body["stores"]["all"] == len(games)
+    assert body["stores"]["microsoft"] == 1
+    assert body["stores"]["other"] == 2
+    assert body["categories"]["early_trials"] == 2
+
+    # Validate filtered facets match GET /api/games total cleanly.
+    steam_full = client.get(
+        "/api/games/facets",
+        params={"store": "steam", "category": "full_game_store"},
+    ).json()
+    steam_full_list = client.get(
+        "/api/games",
+        params={"store": "steam", "category": "full_game_store"},
+    ).json()
+    assert steam_full["total"] == steam_full_list["total"]
+    assert steam_full["categories"]["keys"] == 1
+    assert steam_full["categories"]["dlc"] == 1
+    assert steam_full["categories"]["playtests"] == 1
+
+    # Search wildcard escaping and error bounds.
+    pct_facets = client.get("/api/games/facets", params={"q": "100%"}).json()
+    assert pct_facets["total"] == 1
+    assert pct_facets["stores"]["other"] == 1
+    assert client.get("/api/games/facets", params={"category": "bad_cat"}).status_code == 400
+    assert client.get("/api/games/facets", params={"q": "x" * 101}).status_code == 422

@@ -207,3 +207,11 @@ class GameListResponse(BaseModel):
 
     items: list[GameRead]
     total: int
+
+
+class GameFacetsResponse(BaseModel):
+    """Filter counts keyed by portal category tab IDs and store chip slugs."""
+
+    total: int
+    categories: dict[str, int]
+    stores: dict[str, int]

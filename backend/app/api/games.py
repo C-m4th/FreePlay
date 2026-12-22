@@ -9,7 +9,7 @@ from app.core.db import get_db
 from app.core.ranking import RANKABLE_CATEGORIES, classify_offer
 from app.core.repositories import GameRepository
 from app.core.visibility import VisibilityContext
-from app.schemas.game import GameListResponse, GameRead
+from app.schemas.game import GameFacetsResponse, GameListResponse, GameRead
 
 router = APIRouter(prefix="/api", tags=["games"])
 
@@ -108,6 +108,40 @@ def list_games(
         items=[GameRead.from_game(game, api_type=visibility.get_api_type(game)) for game in raw_items],
         total=total,
     )
+
+
+@router.get(
+    "/games/facets",
+    response_model=GameFacetsResponse,
+    summary="Fetch category-tab and store-chip counts for the current filters",
+)
+def get_game_facets(
+    db: Annotated[Session, Depends(get_db)],
+    store: Annotated[
+        str | None,
+        Query(max_length=64, description="Filter by storefront (e.g. epic, steam, gog, other)"),
+    ] = None,
+    category: Annotated[
+        str | None,
+        Query(
+            max_length=200,
+            description="Filter by one or comma-separated offer categories",
+        ),
+    ] = None,
+    q: Annotated[
+        str | None,
+        Query(max_length=100, description="Case-insensitive literal search query"),
+    ] = None,
+) -> GameFacetsResponse:
+    """Return exact facet counts per category tab and store chip using shared visibility rules."""
+    target_categories = _parse_categories(category)
+    facets = GameRepository.get_game_facets(
+        db,
+        store=store,
+        categories=target_categories or None,
+        search=q,
+    )
+    return GameFacetsResponse(**facets)
 
 
 @router.get(

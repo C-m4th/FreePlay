@@ -37,6 +37,12 @@ export interface GameListResponse {
   total: number;
 }
 
+export interface GameFacetsResponse {
+  total: number;
+  categories: Record<string, number>;
+  stores: Record<string, number>;
+}
+
 export interface PortalCategoryTab {
   id: string;
   label: string;
