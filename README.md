@@ -18,32 +18,82 @@ FreePlay aggregates limited-time free PC game giveaways exclusively from **offic
 
 ---
 
+## Quick Start for Evaluators (Fresh Clone — Windows PowerShell)
+
+Verify prerequisites first: **Python `3.13`** (`py -3.13 --version`) and **Node.js `>= 22.12.0`** (`node --version`; tested on `v24.19.0` / `npm 11.17.0`).
+
+```powershell
+# 1. Create the Python 3.13 virtualenv and install pinned backend dependencies
+cd backend
+py -3.13 -m venv .venv
+.\.venv\Scripts\pip.exe install -r requirements.txt
+# Optional exact transitive lock (clean-machine reproducibility):
+# .\.venv\Scripts\pip.exe install -r requirements.txt -c requirements.lock
+
+# 2. Create backend\.env from template and generate local secrets
+Copy-Item .env.example .env
+.\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
+.\.venv\Scripts\python.exe -c "from app.core.security import hash_password; print(hash_password('DemoAdminPass123!'))"
+# Paste the generated values into JWT_SECRET_KEY and ADMIN_PASSWORD_HASH in backend\.env
+# (DEMO_MODE allows booting without a custom JWT secret, but setting one keeps .env valid for all modes.)
+
+# 3. Install pinned frontend dependencies and build frontend\dist
+cd ..\frontend
+npm ci
+npm run build
+
+# 4. Seed the SEPARATE fictional demo database (never touches backend\freeplay.db)
+cd ..
+backend\.venv\Scripts\python.exe scripts\seed_demo.py --reset
+
+# 5. Start the entire demo portal in ONE command
+.\scripts\run_demo.ps1
+```
+
+Open **http://127.0.0.1:8000** in your browser. You will see the `"Demo data — not real offers"` banner, 25 fictional giveaways across all 6 category tabs and 8 store chips (with 3 active offers intentionally left unsent for Broadcast Now demos), local SVG artwork (no external hotlinks), and the working offline **Ask FreePlay** chat widget. Press `Ctrl+C` to stop.
+
+### Three Run Modes (Windows PowerShell)
+
+The **demo database path** is set by `DATABASE_URL=sqlite:///./freeplay_demo.db` (inside `scripts/run_demo.ps1`, without modifying `backend/.env`) and defaults to `backend\freeplay_demo.db` in `scripts/seed_demo.py` (overridable via `--db-path`). `seed_demo.py` **hard-refuses** any path named `freeplay.db` (exit code `2`).
+
+| Mode | Database | Scheduler / Ingestion / Enrichment | Bots / Live Send | Command (from repo root) |
+| :--- | :--- | :--- | :--- | :--- |
+| **1. Real Data** | `backend\freeplay.db` | Enabled (`ENABLE_SCHEDULER=true`) | Controlled by `ENABLE_TELEGRAM` / `ENABLE_DISCORD` in `backend\.env` | `cd backend; .\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000` |
+| **2. Offline Demo** *(recommended for evaluators & backup video)* | `backend\freeplay_demo.db` | **Forced OFF** (`DEMO_MODE=true`) | **Forced OFF** (`DEMO_ALLOW_LIVE_SEND=false`; live send API blocked / HTTP `409`) | `.\scripts\run_demo.ps1` *(add `-Reseed` to recreate demo DB)* |
+| **3. Live Demo (Test Channels)** | `backend\freeplay_demo.db` | **Forced OFF** (`DEMO_MODE=true`) | Enabled only when `ENABLE_TELEGRAM`/`ENABLE_DISCORD=true` in `.env` (**capped at 3 games/call**) | `.\scripts\run_demo.ps1 -AllowLiveSend` |
+
+> **Single Uvicorn worker only:** Never pass `--workers > 1` or `--reload` when bots or schedulers are active.
+
+---
+
 ## Monorepo Architecture Layout
 
 ```text
 Free Play/
 ├── backend/
 │   ├── app/
-│   │   ├── main.py             # FastAPI app factory, lifespan, CORS
-│   │   ├── core/               # config.py, logging.py (secret redaction), db.py, security.py
+│   │   ├── main.py             # FastAPI app factory, lifespan, CSP/security headers, SPA 404 fallback
+│   │   ├── core/               # config.py, logging.py (secret redaction), db.py, security.py, display.py, ranking.py, visibility.py
 │   │   ├── models/             # SQLAlchemy 2.x models (Game, Subscriber, BroadcastLog, AICallLog, AuditLog)
-│   │   ├── schemas/            # Pydantic v2 schemas
-│   │   ├── ingestion/          # Official source adapters, normalizer, dedup (Phase 1)
-│   │   ├── ai/                 # Gemini client, summarizer, grounded Q&A, guardrails, fallback (Phase 2)
-│   │   ├── channels/           # Channel interface + Telegram & Discord plugins (Phase 3)
-│   │   ├── broadcast/          # Isolated multi-channel fan-out dispatcher + admin alerts (Phase 3)
-│   │   ├── api/                # REST routers (health, games, chat, admin/channels/health)
-│   │   └── scheduler/          # APScheduler 3.x poll/expire/broadcast jobs (Phases 1 & 3)
-│   ├── tests/                  # Automated pytest suite (352 offline tests across 29 files)
-│   ├── .env.example            # Environment configuration template (54 settings)
+│   │   ├── schemas/            # Pydantic v2 schemas (incl. GameRead display fields, facets, portal config)
+│   │   ├── ingestion/          # Official source adapters, normalizer, dedup, reconciler
+│   │   ├── ai/                 # Gemini client, summarizer, grounded Q&A, guardrails, fallback
+│   │   ├── channels/           # Channel interface + Telegram & Discord plugins
+│   │   ├── broadcast/          # Isolated multi-channel fan-out dispatcher + admin alerts + DEMO guards
+│   │   ├── api/                # REST routers (health, portal, games, chat, admin/channels/health)
+│   │   └── scheduler/          # APScheduler 3.x poll/expire/enrich/broadcast jobs
+│   ├── tests/                  # Automated pytest suite (410 offline tests)
+│   ├── .env.example            # Environment configuration template (68 settings)
 │   ├── pytest.ini
 │   ├── requirements-dev.txt    # Dev-only tools (ruff, pytest-cov, freezegun)
 │   ├── requirements.lock       # Locked clean-machine transitive versions
 │   └── requirements.txt        # Exact Python 3.13-compatible package pins
-├── frontend/                   # React + Vite + Tailwind portal (Planned, Phase 4)
-├── docs/                       # SRS, Mermaid diagrams, PHASE2/PHASE3 test reports, PROCESS_MODEL
+├── frontend/                   # React 19 + Vite 8 + Tailwind 4 + TypeScript portal (22 Vitest tests)
+│   ├── public/demo-images/     # 6 self-hosted SVG placeholder banners for DEMO_MODE
+│   └── src/                    # HomePage, GameCard, ChatWidget, CountdownTimer, HowWeSortPopover, Footer
+├── docs/                       # SRS, FRONTEND.md, PROGRESS.md, Mermaid diagrams, PHASE2/PHASE3 test reports
 │   └── diagrams/
-├── scripts/                    # eval_ai.py, dedup_existing.py, resummarize.py, db_inspect.py, live_*_once.py
+├── scripts/                    # run_demo.ps1, seed_demo.py, eval_ai.py, explain_ranking.py, dedup/expire/cleanup CLIs
 ├── .gitignore
 └── README.md
 ```
@@ -173,12 +223,12 @@ Run all commands from `backend\` using a **single Uvicorn worker** (never `--wor
 
 ### Environment Variables Summary (`backend/.env.example`)
 
-All `62` configuration keys are documented with safe defaults/placeholders in [`backend/.env.example`](backend/.env.example):
-- **App & Security:** `APP_NAME`, `APP_ENV`, `LOG_LEVEL`, `CORS_ORIGINS`, `DATABASE_URL` (SQLite default; MySQL URL commented), `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`, `JWT_SECRET_KEY`, `JWT_EXPIRE_MINUTES`, `CHAT_RATE_LIMIT_PER_MINUTE`.
+All `68` configuration keys are documented with safe defaults/placeholders in [`backend/.env.example`](backend/.env.example):
+- **App, Demo & Security:** `APP_NAME`, `APP_ENV`, `LOG_LEVEL`, `CORS_ORIGINS`, `DEMO_MODE` (`false`), `DEMO_ALLOW_LIVE_SEND` (`false`), `SERVE_FRONTEND` (`true`), `DATABASE_URL` (SQLite default; MySQL URL commented), `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`, `JWT_SECRET_KEY`, `JWT_EXPIRE_MINUTES`, `CHAT_RATE_LIMIT_PER_MINUTE`.
 - **Gemini AI & Free-Tier Quotas:** `GEMINI_API_KEY`, `GEMINI_MODEL` (`gemini-3.5-flash-lite`), `GEMINI_TIMEOUT_SECONDS` (`8.0`), `GEMINI_MAX_RPM` (`12`), `GEMINI_SUMMARY_RESERVED_RPM` (`3`), `GEMINI_COOLDOWN_SECONDS` (`60`), `GEMINI_DAILY_COOLDOWN_SECONDS` (`600`).
-- **Ingestion, Reconciliation & Scheduler:** `ENABLE_SCHEDULER`, `POLL_INTERVAL_MINUTES` (`30`), `EXPIRY_INTERVAL_MINUTES` (`15`), `HTTP_TIMEOUT_SECONDS` (`10.0`), `USER_AGENT`, `GAMERPOWER_BASE_URL`, `CHEAPSHARK_BASE_URL`, `RSS_FEEDS`, `RECONCILE_MISS_THRESHOLD` (`2`), `RECONCILE_MIN_RATIO` (`0.5`), `RECONCILE_MAX_EXPIRE_RATIO` (`0.30`), `RECONCILE_MAX_EXPIRE_ABS` (`10`).
-- **Offer Classification & List Ranking (Step 8i v3):** `OFFER_RANK_ORDER` (default `full_game_store,full_game_key,store_content,early_access,playtest_beta,trial_temporary,unclassified_game`; all 7 categories must appear exactly once), `LIST_SORT_MODE` (`newest` default, or `ending_soon_then_newest`), `LIST_STORE_TIEBREAK` (`steam,epic,gog,other`, applied only when `listed_time` ties), `LIST_ORDER_WITHIN_RANK` (`time` default, or `store_then_time`). Lists and queries support category-word filters with zero new slash commands (e.g., `/latest playtests`, `/latest steam keys`, `"show playtests"`, `"dlc"`, `"keys"`, `"betas"`). Broadcast alert selection and order stay unchanged (only `non_game` exclusion applies).
-- **Telegram & Discord:** `ENABLE_TELEGRAM`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHANNEL_ID`, `TELEGRAM_CHANNEL_URL`, `TELEGRAM_ADMIN_CHAT_ID`, `TELEGRAM_CONNECT/READ/WRITE_TIMEOUT_SECONDS` (`15.0`), `TELEGRAM_LIST_MAX_ITEMS` (`6`), `TELEGRAM_SPLIT_PAUSE_SECONDS` (`0.4`); `ENABLE_DISCORD`, `DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`, `DISCORD_WEBHOOK_URL`, `DISCORD_GUILD_ID`, `DISCORD_LIST_MAX_ITEMS` (`5`).
+- **Ingestion, Reconciliation, Enrichment & Scheduler:** `ENABLE_SCHEDULER`, `POLL_INTERVAL_MINUTES` (`30`), `EXPIRY_INTERVAL_MINUTES` (`15`), `ENRICH_JOB_INTERVAL_MINUTES` (`10`), `ENRICH_JOB_BATCH` (`3`), `HTTP_TIMEOUT_SECONDS` (`10.0`), `USER_AGENT`, `GAMERPOWER_BASE_URL`, `CHEAPSHARK_BASE_URL`, `RSS_FEEDS`, `RECONCILE_MISS_THRESHOLD` (`2`), `RECONCILE_MIN_RATIO` (`0.5`), `RECONCILE_MAX_EXPIRE_RATIO` (`0.30`), `RECONCILE_MAX_EXPIRE_ABS` (`10`).
+- **Offer Classification & List Ranking (Step 8i v3 + A2):** `OFFER_RANK_ORDER` (default `full_game_store,full_game_key,store_content,early_access,playtest_beta,trial_temporary,unclassified_game`; all 7 categories must appear exactly once), `LIST_SORT_MODE` (`newest` default, or `ending_soon_then_newest`), `LIST_STORE_TIEBREAK` (`steam,epic,gog,other`, applied only when `listed_time` ties), `LIST_ORDER_WITHIN_RANK` (`time` default, or `store_then_time`). Lists and queries support category-word filters with zero new slash commands (e.g., `/latest playtests`, `/latest steam keys`, `"show playtests"`, `"dlc"`, `"keys"`, `"betas"`). Broadcast alert selection and order stay unchanged (only `non_game` exclusion applies).
+- **Telegram & Discord:** `ENABLE_TELEGRAM`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHANNEL_ID`, `TELEGRAM_CHANNEL_URL`, `TELEGRAM_ADMIN_CHAT_ID`, `TELEGRAM_CONNECT/READ/WRITE_TIMEOUT_SECONDS` (`15.0`), `TELEGRAM_LIST_MAX_ITEMS` (`6`), `TELEGRAM_SPLIT_PAUSE_SECONDS` (`0.4`); `ENABLE_DISCORD`, `DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`, `DISCORD_WEBHOOK_URL`, `DISCORD_GUILD_ID`, `DISCORD_INVITE_URL`, `DISCORD_LIST_MAX_ITEMS` (`5`).
 - **Broadcast & Admin Alerts:** `BROADCAST_INTERVAL_MINUTES` (`5`), `BROADCAST_MAX_AGE_HOURS` (`48`), `BROADCAST_MAX_PER_SWEEP` (`5`), `BROADCAST_SEND_DELAY_SECONDS` (`3.0`), `BROADCAST_ENRICH_TIMEOUT_SECONDS` (`10.0`), `BROADCAST_MAX_RETRIES` (`3`), `BROADCAST_MAX_TOTAL_ATTEMPTS` (`5`), `BROADCAST_RETRY_BASE_SECONDS` (`1.0`), `BROADCAST_RETRY_MAX_SECONDS` (`30.0`), `ADMIN_ALERT_FAILURE_THRESHOLD` (`3`), `ADMIN_ALERT_COOLDOWN_SECONDS` (`900`), plus `ENABLE_META=false` / `ENABLE_WHATSAPP=false` (deferred).
 
 ### Operational & Maintenance Scripts (Windows PowerShell)

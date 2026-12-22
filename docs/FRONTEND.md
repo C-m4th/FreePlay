@@ -11,43 +11,55 @@ This document describes the architecture, security controls, backend-only displa
 - **Strict Dependency Pinning:** Every version in `frontend/package.json` is pinned exactly (no `^` or `~`), and `frontend/package-lock.json` is committed. `frontend/node_modules/` and `frontend/dist/` are gitignored.
 - **No Forbidden Automation Libraries:** Zero Playwright, Puppeteer, Selenium, Cypress, or scraping packages.
 
-## Component Map (Slice 1)
+## Component Map (Slices 1–3 + Part A)
 
 ```text
-frontend/src/
-  main.tsx                          # React root mount
-  App.tsx                           # BrowserRouter (/, /admin/* placeholder until Slice 4)
-  index.css                         # Tailwind CSS v4 entry
-  types/api.ts                      # TypeScript contracts matching FastAPI schemas
-  lib/
-    api.ts                          # Relative /api fetch helpers (portal config & games)
-    urls.ts                         # Strict https:// link & safe image source validators
-  pages/
-    HomePage.tsx                    # Public directory, filters, search, sort, Load more
-    __tests__/HomePage.test.tsx     # RTL integration tests (mocked fetch)
-  components/
-    GameCard.tsx                    # Card UI, image fallback, disclaimer, Claim Now, source link
-    CountdownTimer.tsx              # Adaptive Date.now() diff timer + local/UTC <time>
-    HowWeSortPopover.tsx            # Accessible popover explaining default ranking order
-    Footer.tsx                      # Mandatory GamerPower link + config-driven channel links
-    __tests__/CountdownTimer.test.tsx
-    __tests__/GameCard.test.tsx
-  test/setup.ts                     # @testing-library/jest-dom + cleanup setup
+frontend/
+  public/demo-images/               # 6 local SVG placeholder banners (no hotlinking)
+  src/
+    main.tsx                        # React root mount
+    App.tsx                         # BrowserRouter (/, /admin/* placeholder until Slice 4)
+    index.css                       # Tailwind CSS v4 entry
+    types/api.ts                    # TypeScript contracts matching FastAPI schemas
+    lib/
+      api.ts                        # Relative /api fetch helpers (config, games, facets, chat)
+      text.ts                       # Disclaimer stripper & exact claim_url-only linkifier
+      urls.ts                       # Strict https:// link & safe image source validators
+    pages/
+      HomePage.tsx                  # Public directory, facet counts, guided empty states, 120s refresh
+      __tests__/HomePage.test.tsx   # RTL integration tests (mocked fetch + fake timers)
+    components/
+      GameCard.tsx                  # Card UI, 4-line clamp toggle, image fallback, Ask button
+      ChatWidget.tsx                # Accessible floating Q&A dialog + starter prompts
+      CountdownTimer.tsx            # Adaptive Date.now() diff timer + local/UTC <time>
+      HowWeSortPopover.tsx          # Accessible popover explaining default ranking order
+      Footer.tsx                    # Mandatory GamerPower link, channel links, subtle Admin link
+      __tests__/CountdownTimer.test.tsx
+      __tests__/GameCard.test.tsx
+      __tests__/ChatWidget.test.tsx
+    test/setup.ts                   # @testing-library/jest-dom + cleanup setup
 ```
 
 Planned in later Phase 4 slices:
-- **Slice 2:** `ChatWidget.tsx` (`POST /api/chat`)
-- **Slice 3:** `scripts/seed_demo.py` + `DEMO_MODE` + `DEMO_ALLOW_LIVE_SEND`
 - **Slice 4:** `AdminLoginPage.tsx`, `AdminDashboardPage.tsx`, `StatusPanel.tsx`, `BroadcastLogTable.tsx`
 - **Slice 5:** `BroadcastNowPanel.tsx` (dry-run preview + confirmation)
 
 ## Data Flow
 
 1. On mount, `HomePage` calls `GET /api/portal/config` for non-secret portal metadata (`app_name`, `demo_mode`, `gamerpower_url`, `telegram_channel_url`, `discord_invite_url`, `last_checked_at`, `last_checked_display`, category tabs, and store chips).
-2. `HomePage` calls `GET /api/games?sort=best&limit=18&offset=0` (with optional `store`, comma-separated `category`, and literal `q` search query).
-3. All filtering, `VisibilityContext` hiding (expired, stale, suspect, unconfirmed RSS, merged-duplicate, non-game), ranking (`OFFER_RANK_ORDER` + UTC listed time), search escaping, and pagination totals are computed on the backend.
-4. Clicking **Load more** fetches the next slice (`offset = games.length`) so every active offer is reachable (unlike Discord's 5-item cap).
-5. When `frontend/dist` is built and `SERVE_FRONTEND=true`, FastAPI serves static assets from `/assets` and uses a `404` exception handler (only for `GET`/`HEAD` requests outside `/api`, `/health`, `/docs`, `/redoc`, and `/openapi.json`) to serve static files or `index.html` for SPA routes — so API routes registered before or after `create_app()` are never shadowed and unknown `/api/*` paths always return JSON `404`.
+2. `HomePage` calls `GET /api/games?sort=best&limit=18&offset=0` and `GET /api/games/facets` in parallel (with optional `store`, comma-separated `category`, and literal `q` search query) to render both ranked offers and live tab/store counts plus guided empty-state buttons when a filter combination has zero matches.
+3. All filtering, `VisibilityContext` hiding (expired, stale, suspect, unconfirmed RSS, merged-duplicate, non-game), ranking (`OFFER_RANK_ORDER` + UTC listed time + active sibling API-type inheritance), search escaping, and pagination totals are computed on the backend.
+4. While the browser tab is visible (`!document.hidden`), `HomePage` performs an explicit silent refresh every `120s` (pausing automatically when hidden and resuming when visible) to update `"Last checked"`, offers, and facet counts **without** resetting filters, search text, scroll position, or an open chat panel.
+5. Clicking **Load more** fetches the next slice (`offset = games.length`) so every active offer is reachable (unlike Discord's 5-item cap).
+6. Opening **Ask FreePlay** (floating button or per-card **Ask about this game** button) calls `POST /api/chat`, renders plain text only (linkifying strictly exact stored `claim_url`s), shows the three-tier disclaimer under every reply, handles `429` (`Retry-After`) countdowns and store-data fallback badges cleanly, includes a one-time non-error note explaining that feeds lack CPU/GPU/RAM specs, and restores focus to the trigger button on close or `Escape`.
+7. When `frontend/dist` is built and `SERVE_FRONTEND=true`, FastAPI serves static assets from `/assets` and uses a `404` exception handler (only for `GET`/`HEAD` requests outside `/api`, `/health`, `/docs`, `/redoc`, `/openapi.json`, `/.well-known`, and `/assets`). Existing static files inside `dist` (such as `/favicon.svg` and `/demo-images/*.svg`) are served directly; `index.html` is served **only** when `Accept` includes `text/html` and the path has no file extension, so API routes are never shadowed and probes like `/.well-known/appspecific/com.chrome.devtools.json` return plain `404`.
+8. The public header hides Admin access from study participants; a subtle **Admin** link lives in the footer (`/admin`).
+
+## Offline Demo Mode (`DEMO_MODE=true`)
+
+- `scripts/seed_demo.py` builds a separate fictional SQLite database at `backend/freeplay_demo.db` (**hard-refuses `freeplay.db`**) with 25 visible active offers covering every category tab, store chip, and edge case (plus 1 expired row, 1 active `non_game` row, and exactly 3 active unsent offers reserved for manual Broadcast Now demos), local `/demo-images/*.svg` placeholder banners, and `https://example.com/demo/...` claim links.
+- `DEMO_MODE=true` forces scheduler, ingestion, reconciliation, and enrichment jobs OFF and enables the visible `"Demo data — not real offers"` banner in the header. Bot channels and manual live sends remain OFF unless `DEMO_ALLOW_LIVE_SEND=true` (capped at 3 games per call).
+- `scripts/run_demo.ps1` checks `frontend/dist/index.html`, seeds `backend/freeplay_demo.db` when missing (or with `-Reseed`), applies demo env vars for the current process only, and launches single-worker Uvicorn at `http://127.0.0.1:8000`.
 
 ## Backend-Only Display Rules & Bot Parity
 
@@ -71,7 +83,7 @@ Parity between `GameRead` and both `format_telegram_latest` and `format_discord_
 - **Strict CSP & Security Headers (`backend/app/main.py`):**
   - `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'` (zero inline `style={{}}` props in React components).
   - `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`.
-- **Safe Links & Images:** Backend validates `claim_url` (`https://` only, else `null`), `image_url` (`https://` or safe root-relative path), and `DISCORD_INVITE_URL` (`https://discord.gg/...` or `https://discord.com/invite/...`). Frontend re-validates via `src/lib/urls.ts`, adds `target="_blank" rel="noopener noreferrer"` on every external link, sets `referrerPolicy="no-referrer"` on every `<img>`, and falls back to an inline SVG placeholder on missing/broken images.
+- **Safe Links & Images:** Backend validates `claim_url` (`https://` only, else `null`), `image_url` (`https://` or safe root-relative path), and `DISCORD_INVITE_URL` (`https://discord.gg/...` or `https://discord.com/invite/...`). Frontend re-validates via `src/lib/urls.ts`, adds `target="_blank" rel="noopener noreferrer"` on every external link, sets `loading="lazy"`, `decoding="async"`, fixed `aspect-[16/9]`, and `referrerPolicy="no-referrer"` on every `<img>`, and falls back to an inline SVG placeholder on missing/broken images. Long card summaries (`> 200` chars) clamp to 4 lines with an accessible `"Read more"` / `"Show less"` toggle keeping `summary_label` visible.
 - **Startup JWT Guard:** Outside `DEMO_MODE=true`, FastAPI refuses to boot if `JWT_SECRET_KEY` is blank or still set to the default placeholder.
 - **Search & Pagination Bounds:** `GET /api/games` caps `limit <= 50` and `q <= 100`, and escapes SQL `LIKE` wildcards (`\`, `%`, `_`).
 
@@ -88,7 +100,13 @@ npm test
 npm run build
 ```
 
-### Run One-Command Mode (FastAPI Serves `frontend/dist` at `:8000`)
+### One-Command Offline Demo (`scripts/run_demo.ps1`)
+```powershell
+.\scripts\run_demo.ps1          # Offline demo DB + portal at http://127.0.0.1:8000
+.\scripts\run_demo.ps1 -Reseed  # Recreate backend\freeplay_demo.db from scratch
+```
+
+### Run One-Command Mode (Real Data, FastAPI Serves `frontend/dist` at `:8000`)
 ```powershell
 # 1. Build frontend
 cd frontend
