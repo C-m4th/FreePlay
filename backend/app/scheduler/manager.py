@@ -12,10 +12,16 @@ from app.broadcast.dispatcher import AdminAlertNotifier, BroadcastDispatcher
 from app.channels.manager import ChannelManager
 from app.core.config import Settings
 from app.ingestion.base import Source
-from app.scheduler.jobs import run_broadcast_job, run_expiry_job, run_ingestion_job
+from app.scheduler.jobs import (
+    run_broadcast_job,
+    run_enrichment_job,
+    run_expiry_job,
+    run_ingestion_job,
+)
 
 POLL_JOB_ID = "ingestion_poll"
 EXPIRY_JOB_ID = "game_expiry"
+ENRICH_JOB_ID = "game_enrichment"
 BROADCAST_JOB_ID = "game_broadcast"
 
 
@@ -66,6 +72,16 @@ def create_scheduler(
         id=EXPIRY_JOB_ID,
         name="Giveaway expiration sweep",
         args=[session_factory],
+        replace_existing=True,
+    )
+
+    scheduler.add_job(
+        run_enrichment_job,
+        trigger=IntervalTrigger(minutes=settings.enrich_job_interval_minutes, timezone=UTC),
+        id=ENRICH_JOB_ID,
+        name="Standalone AI summary enrichment",
+        args=[session_factory, settings],
+        kwargs={"gemini_client": gemini_client},
         replace_existing=True,
     )
 

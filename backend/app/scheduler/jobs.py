@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.ai.client import GeminiClient
+from app.ai.summarizer import GameSummarizer
 from app.broadcast.dispatcher import (
     AdminAlertNotifier,
     BroadcastDispatcher,
@@ -37,6 +38,98 @@ class BroadcastJobReport(BaseModel):
     enriched_count: int = 0
     enrichment_error: str | None = None
     sweep: BroadcastSweepReport
+
+
+class EnrichmentJobReport(BaseModel):
+    """Summary returned by standalone run_enrichment_job."""
+
+    skipped_reason: str | None = None
+    candidates: int = 0
+    enriched: int = 0
+    fallback: int = 0
+    error: str | None = None
+
+
+async def run_enrichment_job(
+    session_factory: sessionmaker[Session],
+    settings: Settings,
+    *,
+    gemini_client: GeminiClient | None = None,
+    now: datetime | None = None,
+    actor: str = "scheduler",
+) -> EnrichmentJobReport:
+    """Enrich newest-listed visible active rows needing AI summaries, independent of channels."""
+    if settings.demo_mode:
+        logger.info(
+            "Enrichment job skipped: actor=%s reason=demo_mode candidates=0 enriched=0 fallback=0",
+            actor,
+        )
+        return EnrichmentJobReport(skipped_reason="demo_mode")
+
+    active_client = gemini_client or GeminiClient(settings)
+    if not active_client.is_configured:
+        logger.info(
+            "Enrichment job skipped: actor=%s reason=missing_api_key candidates=0 enriched=0 fallback=0",
+            actor,
+        )
+        return EnrichmentJobReport(skipped_reason="missing_api_key")
+
+    if active_client.is_in_cooldown:
+        reason = f"cooldown_active:{active_client.cooldown_kind}"
+        logger.info(
+            "Enrichment job skipped: actor=%s reason=%s candidates=0 enriched=0 fallback=0",
+            actor,
+            reason,
+        )
+        return EnrichmentJobReport(skipped_reason=reason)
+
+    with session_factory() as session:
+        page = GameRepository.list_ranked_games(
+            session,
+            sort="newest",
+            limit=200,
+            offset=0,
+            now=now,
+            settings=settings,
+        )
+        target_ids = [
+            item.game.id
+            for item in page.items
+            if not (
+                item.game.ai_summary
+                and item.game.ai_summary.strip()
+                and not item.game.ai_is_fallback
+            )
+        ][: settings.enrich_job_batch]
+
+    if not target_ids:
+        logger.info(
+            "Enrichment job completed: actor=%s candidates=0 enriched=0 fallback=0",
+            actor,
+        )
+        return EnrichmentJobReport(candidates=0, enriched=0, fallback=0)
+
+    summarizer = GameSummarizer(settings, client=active_client)
+    enriched, err = await summarizer.enrich_game_ids(
+        session_factory,
+        target_ids,
+        timeout_seconds=settings.broadcast_enrich_timeout_seconds,
+    )
+    fallback_count = max(0, len(target_ids) - enriched)
+    logger.info(
+        "Enrichment job completed: actor=%s candidates=%d enriched=%d fallback=%d error=%s",
+        actor,
+        len(target_ids),
+        enriched,
+        fallback_count,
+        err or "none",
+    )
+    return EnrichmentJobReport(
+        candidates=len(target_ids),
+        enriched=enriched,
+        fallback=fallback_count,
+        error=err,
+    )
 
 
 async def run_broadcast_job(
