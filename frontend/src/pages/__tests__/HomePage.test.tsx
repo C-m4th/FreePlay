@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -89,6 +89,7 @@ describe("HomePage", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -375,5 +376,123 @@ describe("HomePage", () => {
     shouldFail = false;
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Demo Title 99")).toBeInTheDocument();
+  });
+
+  it("refreshes every 120s only while visible without resetting active filters or search", async () => {
+    vi.useFakeTimers();
+    let hidden = false;
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => hidden,
+    });
+
+    let pollCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/portal/config")) {
+        const hour = pollCount === 0 ? "11:30" : pollCount === 1 ? "11:32" : "11:34";
+        return jsonResponse(
+          buildConfig({
+            last_checked_at: `2026-12-23T${hour}:00Z`,
+            last_checked_display: `December 23, 2026 ${hour} UTC`,
+          }),
+        );
+      }
+      if (url.startsWith("/api/games/facets")) {
+        return jsonResponse({
+          total: 1,
+          categories: { all: 1, full_games: 1, keys: 0, dlc: 0, playtests: 0, early_trials: 0 },
+          stores: {
+            all: 1,
+            steam: 1,
+            epic: 0,
+            gog: 0,
+            itch: 0,
+            indiegala: 0,
+            stove: 0,
+            microsoft: 0,
+            other: 0,
+          },
+        });
+      }
+      if (url.startsWith("/api/games")) {
+        return jsonResponse({
+          items: [
+            buildGame(1, { title: pollCount === 0 ? "Orbit One" : `Orbit Refresh ${pollCount}` }),
+          ],
+          total: 1,
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      render(
+        <MemoryRouter>
+          <HomePage />
+        </MemoryRouter>,
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByText("Orbit One")).toBeInTheDocument();
+      expect(screen.getByTitle("December 23, 2026 11:30 UTC")).toBeInTheDocument();
+
+      // Apply a store filter and search query before background refreshes run.
+      fireEvent.click(screen.getByRole("button", { name: "Steam (1)" }));
+      const searchInput = screen.getByPlaceholderText(/Search title, store, or genre/i);
+      fireEvent.change(searchInput, { target: { value: "orbit" } });
+      fireEvent.submit(searchInput.closest("form")!);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      const baselineCalls = fetchMock.mock.calls.length;
+
+      // (a) Advance 120s while visible -> refreshes config, games, and facets without resetting state.
+      pollCount = 1;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      expect(fetchMock.mock.calls.length).toBe(baselineCalls + 3);
+      expect(screen.getByText("Orbit Refresh 1")).toBeInTheDocument();
+      expect(screen.getByTitle("December 23, 2026 11:32 UTC")).toBeInTheDocument();
+      expect(searchInput).toHaveValue("orbit");
+      expect(screen.getByRole("button", { name: "Steam (1)" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+
+      const lastGamesCall = fetchMock.mock.calls
+        .map(([u]) => String(u))
+        .filter((u) => u.startsWith("/api/games?"))
+        .pop();
+      expect(lastGamesCall).toContain("store=steam");
+      expect(lastGamesCall).toContain("q=orbit");
+
+      // (b) Hide tab -> advancing 240s makes 0 refresh calls.
+      const callsBeforeHidden = fetchMock.mock.calls.length;
+      hidden = true;
+      fireEvent(document, new Event("visibilitychange"));
+      pollCount = 2;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(240_000);
+      });
+      expect(fetchMock.mock.calls.length).toBe(callsBeforeHidden);
+
+      // (c) Return visible -> resumes 120s refresh schedule.
+      hidden = false;
+      fireEvent(document, new Event("visibilitychange"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      expect(fetchMock.mock.calls.length).toBe(callsBeforeHidden + 3);
+      expect(screen.getByText("Orbit Refresh 2")).toBeInTheDocument();
+      expect(screen.getByTitle("December 23, 2026 11:34 UTC")).toBeInTheDocument();
+    } finally {
+      delete (document as { hidden?: boolean }).hidden;
+    }
   });
 });

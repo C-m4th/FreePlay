@@ -16,6 +16,7 @@ import { HowWeSortPopover } from "../components/HowWeSortPopover";
 const PAGE_SIZE = 18;
 const SEARCH_DEBOUNCE_MS = 300;
 const SEARCH_MAX_LENGTH = 100;
+const AUTO_REFRESH_INTERVAL_MS = 120_000;
 
 const FALLBACK_CATEGORIES: PortalCategoryTab[] = [
   { id: "all", label: "All", categories: [] },
@@ -99,6 +100,8 @@ export function HomePage() {
   const [reloadTick, setReloadTick] = useState(0);
 
   const requestCounterRef = useRef(0);
+  const loadedCountRef = useRef(PAGE_SIZE);
+  const isLoadingRef = useRef(true);
 
   const categories = config?.categories.length ? config.categories : FALLBACK_CATEGORIES;
   const stores = config?.stores.length ? config.stores : FALLBACK_STORES;
@@ -109,6 +112,105 @@ export function HomePage() {
   const games = loading ? [] : pageState.items;
   const total = loading ? 0 : pageState.total;
   const error = loading ? null : pageState.error;
+
+  useEffect(() => {
+    loadedCountRef.current = Math.min(50, Math.max(PAGE_SIZE, pageState.items.length));
+    isLoadingRef.current = loading;
+  }, [pageState.items.length, loading]);
+
+  useEffect(() => {
+    let active = true;
+    let intervalId: number | null = null;
+    let refreshController: AbortController | null = null;
+
+    const clearRefreshTimer = () => {
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+        intervalId = null;
+      }
+    };
+
+    const runSilentRefresh = () => {
+      if (!active || document.hidden || isLoadingRef.current) {
+        return;
+      }
+      refreshController?.abort();
+      const controller = new AbortController();
+      refreshController = controller;
+      const reqId = ++requestCounterRef.current;
+      const targetKey = currentKey;
+      const refreshLimit = loadedCountRef.current;
+
+      fetchPortalConfig(controller.signal)
+        .then((data) => {
+          if (active) {
+            setConfig(data);
+          }
+        })
+        .catch(() => {
+          // Keep current config if background refresh fails temporarily.
+        });
+
+      Promise.all([
+        fetchGames(
+          {
+            store: selectedStore,
+            category: categoryParam,
+            sort: sortOption,
+            q: activeQuery || null,
+            limit: refreshLimit,
+            offset: 0,
+          },
+          controller.signal,
+        ),
+        fetchGameFacets(
+          {
+            store: selectedStore,
+            category: categoryParam,
+            q: activeQuery || null,
+          },
+          controller.signal,
+        ).catch(() => null),
+      ])
+        .then(([page, facetData]) => {
+          if (!active || reqId !== requestCounterRef.current) {
+            return;
+          }
+          setPageState((prev) =>
+            prev.key !== targetKey
+              ? prev
+              : {
+                  key: targetKey,
+                  items: page.items,
+                  total: page.total,
+                  error: null,
+                },
+          );
+          if (facetData && facetData.categories && facetData.stores) {
+            setFacets(facetData);
+          }
+        })
+        .catch(() => {
+          // Preserve currently rendered offers on transient background refresh failures.
+        });
+    };
+
+    const syncVisibilityTimer = () => {
+      clearRefreshTimer();
+      if (!document.hidden) {
+        intervalId = window.setInterval(runSilentRefresh, AUTO_REFRESH_INTERVAL_MS);
+      }
+    };
+
+    syncVisibilityTimer();
+    document.addEventListener("visibilitychange", syncVisibilityTimer);
+    return () => {
+      active = false;
+      clearRefreshTimer();
+      refreshController?.abort();
+      document.removeEventListener("visibilitychange", syncVisibilityTimer);
+    };
+  }, [currentKey, selectedStore, categoryParam, sortOption, activeQuery]);
 
   useEffect(() => {
     const controller = new AbortController();
