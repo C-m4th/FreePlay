@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360" role="img" aria-label="Demo DLC pack banner">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#78350f"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#bg)"/>
+  <circle cx="320" cy="146" r="92" fill="#f59e0b" fill-opacity="0.15"/>
+  <rect x="276" y="106" width="88" height="80" rx="14" fill="none" stroke="#fbbf24" stroke-width="5"/>
+  <line x1="320" y1="126" x2="320" y2="166" stroke="#fde68a" stroke-width="6" stroke-linecap="round"/>
+  <line x1="300" y1="146" x2="340" y2="146" stroke="#fde68a" stroke-width="6" stroke-linecap="round"/>
+  <text x="320" y="250" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="28" font-weight="700" fill="#fffbeb" letter-spacing="3">DLC / ADD-ON DEMO</text>
+  <text x="320" y="286" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="14" fill="#fde68a" letter-spacing="1">FreePlay Local Placeholder Artwork</text>
+</svg>

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360" role="img" aria-label="Demo playtest and beta banner">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#155e75"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#bg)"/>
+  <circle cx="500" cy="110" r="115" fill="#06b6d4" fill-opacity="0.16"/>
+  <rect x="272" y="102" width="96" height="90" rx="16" fill="none" stroke="#22d3ee" stroke-width="5"/>
+  <path d="M306 126 L306 168 L342 147 Z" fill="#67e8f9"/>
+  <text x="320" y="250" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="28" font-weight="700" fill="#ecfeff" letter-spacing="3">PLAYTEST / BETA</text>
+  <text x="320" y="286" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="14" fill="#a5f3fc" letter-spacing="1">FreePlay Local Placeholder Artwork</text>
+</svg>
