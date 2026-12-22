@@ -112,16 +112,19 @@ def test_explain_ranking_cli_prints_caps_order_fallback_count_and_no_secrets(tmp
     assert "=== /latest (all stores) (total=9) ===" in out
     assert "Fallback listed_time (first_seen): 8/9" in out
     assert "Classifier disagreements (API vs heuristic): 1 (ids: 9)" in out
+    assert "heuristic-only rows: 6" in out
+    assert "Full Game 1 (Epic Games) Giveaway" in out
     assert "(api_published)" in out
     assert "--- Discord cap (5) ---" in out
     assert "--- Telegram cap (6) ---" in out
     assert "=== Store: GOG (gog) (total=0) ===" in out
     assert "(no active giveaways)" in out
     assert "DLC (needs base game)" in out
-    # Confirm key ranks before DLC inside Steam section
+    # Confirm key ranks before DLC inside Steam section (skip heuristic-only summary header)
     steam_section = out.split("=== Store: Steam (steam)")[1].split("===")[1]
-    assert steam_section.index("Dwarven Realms") < steam_section.index("3on3 FreeStyle")
-    assert steam_section.index("3on3 FreeStyle") < steam_section.index("Zero King")
+    steam_list = steam_section[steam_section.index(" 1. [") :]
+    assert steam_list.index("Dwarven Realms") < steam_list.index("3on3 FreeStyle")
+    assert steam_list.index("3on3 FreeStyle") < steam_list.index("Zero King")
     # Never print secrets/tokens
     assert "TOKEN=" not in out
     assert "API_KEY=" not in out

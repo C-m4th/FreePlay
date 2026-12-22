@@ -51,6 +51,9 @@ def _format_section(
 
     fallback_count = sum(1 for item in page.items if item.listed_time_source == "first_seen")
     disagreed = [item for item in page.items if item.classification.disagreed]
+    heuristic_only = [
+        item for item in page.items if item.classification.signal_source == "heuristic"
+    ]
     dis_suffix = (
         f" (ids: {', '.join(str(item.game.id) for item in disagreed)})"
         if disagreed
@@ -60,6 +63,9 @@ def _format_section(
     lines.append(f"  Categories: {cat_summary}")
     lines.append(f"  Fallback listed_time (first_seen): {fallback_count}/{len(page.items)}")
     lines.append(f"  Classifier disagreements (API vs heuristic): {len(disagreed)}{dis_suffix}")
+    lines.append(f"  heuristic-only rows: {len(heuristic_only)}")
+    for item in heuristic_only:
+        lines.append(f"    - id={item.game.id}: {item.game.title}")
 
     for pos, item in enumerate(page.items, start=1):
         rank_num = item.rank_index + 1

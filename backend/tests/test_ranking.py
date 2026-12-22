@@ -437,3 +437,104 @@ def test_rank_offers_orders_by_listed_time_store_tiebreak_and_within_rank_mode()
         listed_time_sources=listed_sources,
     )
     assert [r.game.id for r in ranked_store] == [3, 4, 2, 1]
+
+
+def test_addon_pack_heuristics_and_false_positives() -> None:
+    """Extended add-on title heuristics catch packs/cosmetics without catching Backpack Hero."""
+    addon_titles = [
+        ("Train Sim World 7: Metrolink Holiday Train Pack", "epic", "cheapshark"),
+        ("Railways - Winter Route Pack (Steam) Giveaway", "steam", "gamerpower"),
+        ("Hero Quest: Starter Pack", "epic", "cheapshark"),
+        ("Galaxy Racer Season Pass", "steam", "gamerpower"),
+        ("City Builder Expansion", "gog", "gamerpower"),
+        ("Echo Valley Original Soundtrack", "steam", "gamerpower"),
+        ("Neon Striker Add-on", "epic", "cheapshark"),
+        ("Arena Fighter Winter Skin", "steam", "gamerpower"),
+        ("Pilot Holiday Outfit", "epic", "cheapshark"),
+        ("Starlight Cosmetic Bundle", "steam", "gamerpower"),
+    ]
+    for idx, (title, store, source) in enumerate(addon_titles, start=300):
+        res = classify_offer_heuristic(_game(gid=idx, title=title, store=store, source=source))
+        assert res.category == "store_content", f"Expected store_content for {title!r}, got {res.category}"
+
+    false_positives = [
+        ("Backpack Hero", "steam", "gamerpower"),
+        ("Jetpack Joyride (Epic Games) Giveaway", "epic", "gamerpower"),
+        ("Pack Rat", "gog", "gamerpower"),
+        ("Wolf Pack (Steam) Giveaway", "steam", "gamerpower"),
+    ]
+    for idx, (title, store, source) in enumerate(false_positives, start=400):
+        res = classify_offer_heuristic(_game(gid=idx, title=title, store=store, source=source))
+        assert res.category == "full_game_store", f"Expected full_game_store for {title!r}, got {res.category}"
+
+
+def test_sibling_api_type_inheritance_across_stores(db_engine, test_settings) -> None:
+    """Active CheapShark/unconfirmed sibling inherits API type from active GamerPower sibling."""
+    from fastapi.testclient import TestClient
+
+    from app.core.db import create_session_factory
+    from app.core.repositories import AuditLogRepository
+    from app.main import create_app
+    from tests.ai_fakes import make_game
+
+    factory = create_session_factory(db_engine)
+    now = utc_now().replace(microsecond=0)
+
+    # Neutral title with NO add-on keywords so only sibling API-type inheritance can classify it DLC.
+    with factory() as session:
+        steam_gp = make_game(
+            session,
+            id=501,
+            title="Harbor Horizon Winter Extras (Steam) Giveaway",
+            normalized_title="harbor horizon winter extras",
+            store="steam",
+            source="gamerpower",
+            source_id="gp-501",
+            claim_url="https://www.gamerpower.com/open/harbor-horizon-winter-extras",
+            first_seen=now - timedelta(hours=3),
+        )
+        epic_cs = make_game(
+            session,
+            id=502,
+            title="Harbor Horizon Winter Extras",
+            normalized_title="harbor horizon winter extras",
+            store="epic",
+            source="cheapshark",
+            source_id="cs-502",
+            claim_url="https://www.cheapshark.com/redirect?dealID=hhwe%2F1",
+            worth="$5.99",
+            first_seen=now - timedelta(hours=1),
+        )
+        AuditLogRepository.record(
+            session,
+            event_type="reconcile.source_snapshot",
+            actor="scheduler",
+            message="Snapshot with Steam DLC API type",
+            details={
+                "source": "gamerpower",
+                "active_count": 1,
+                "confirmed_game_ids": [steam_gp.id],
+                "entry_types_by_id": {"gp-501": "DLC"},
+            },
+        )
+        session.commit()
+
+        # Pure rank_offers inheritance works even without VisibilityContext.
+        ranked = rank_offers([epic_cs, steam_gp], now=now, api_types={"gp-501": "DLC", 501: "DLC"})
+        by_id = {item.game.id: item for item in ranked}
+        assert by_id[502].classification.category == "store_content"
+        assert by_id[502].classification.signal_source == "api_type"
+        assert by_id[502].classification.api_type == "DLC"
+
+    # Full API test: single-store filter (?store=epic) ALSO inherits Steam sibling's DLC API type!
+    app = create_app(custom_settings=test_settings, db_engine=db_engine)
+    with TestClient(app) as client:
+        all_resp = client.get("/api/games").json()
+        all_by_id = {item["id"]: item for item in all_resp["items"]}
+        assert all_by_id[502]["offer_category"] == "store_content"
+
+        epic_resp = client.get("/api/games", params={"store": "epic"}).json()
+        assert epic_resp["total"] == 1
+        assert epic_resp["items"][0]["id"] == 502
+        assert epic_resp["items"][0]["offer_category"] == "store_content"
+        assert epic_resp["items"][0]["offer_category_label"] == "DLC"

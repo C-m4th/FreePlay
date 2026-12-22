@@ -15,6 +15,7 @@ from app.core.ranking import classify_offer
 from app.ingestion.normalizer import (
     extract_gamerpower_slug,
     is_gamerpower_attributed_metadata,
+    normalize_title,
     normalize_url,
     parse_published_date,
 )
@@ -293,6 +294,7 @@ class VisibilityContext:
     api_published_by_id: dict[str, datetime] = field(default_factory=dict)
     slug_to_id: dict[str, str] = field(default_factory=dict)
     rss_published_by_slug: dict[str, datetime] = field(default_factory=dict)
+    sibling_api_types_by_norm_title: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def load(cls, session: Session, *, now: datetime | None = None) -> VisibilityContext:
@@ -305,7 +307,7 @@ class VisibilityContext:
             gp_pub_by_id,
             gp_slug_to_id,
         ) = _load_snapshot_visibility_metadata(session)
-        return cls(
+        base_ctx = cls(
             now=cutoff,
             confirmed_game_ids=confirmed,
             merged_duplicate_ids=_load_merged_duplicate_ids(session),
@@ -314,6 +316,32 @@ class VisibilityContext:
             api_published_by_id=gp_pub_by_id,
             slug_to_id=gp_slug_to_id,
             rss_published_by_slug=_load_rss_published_by_slug(session),
+        )
+        # Build active sibling API-type map so cross-store rows (e.g. CheapShark Epic)
+        # inherit GamerPower's API type even when filtered to a single store.
+        sibling_map: dict[str, str] = {}
+        active_rows = list(
+            session.scalars(
+                select(Game).where(Game.status == "active").order_by(Game.id.asc())
+            ).all()
+        )
+        for row in active_rows:
+            direct_type = base_ctx._resolve_direct_api_type(row)
+            if not direct_type:
+                continue
+            norm = normalize_title(row.title or "") or (row.normalized_title or "").strip().lower()
+            if norm and norm not in sibling_map:
+                sibling_map[norm] = direct_type
+        return cls(
+            now=base_ctx.now,
+            confirmed_game_ids=base_ctx.confirmed_game_ids,
+            merged_duplicate_ids=base_ctx.merged_duplicate_ids,
+            api_types_by_id=base_ctx.api_types_by_id,
+            api_types_by_slug=base_ctx.api_types_by_slug,
+            api_published_by_id=base_ctx.api_published_by_id,
+            slug_to_id=base_ctx.slug_to_id,
+            rss_published_by_slug=base_ctx.rss_published_by_slug,
+            sibling_api_types_by_norm_title=sibling_map,
         )
 
     def _is_gp_attributed(self, game: Game) -> bool:
@@ -336,8 +364,7 @@ class VisibilityContext:
                 return self.slug_to_id[slug]
         return None
 
-    def get_api_type(self, game: Game) -> str | None:
-        """Return persisted GamerPower API type (by ID, slug_to_id, or legacy slug), else None."""
+    def _resolve_direct_api_type(self, game: Game) -> str | None:
         if not self._is_gp_attributed(game):
             return None
         resolved_id = self._resolve_gp_id(game)
@@ -347,6 +374,16 @@ class VisibilityContext:
             slug = extract_gamerpower_slug(candidate)
             if slug and slug in self.api_types_by_slug:
                 return self.api_types_by_slug[slug]
+        return None
+
+    def get_api_type(self, game: Game) -> str | None:
+        """Return persisted GamerPower API type (direct match or active sibling by title)."""
+        direct = self._resolve_direct_api_type(game)
+        if direct is not None:
+            return direct
+        norm = normalize_title(game.title or "") or (game.normalized_title or "").strip().lower()
+        if norm and norm in self.sibling_api_types_by_norm_title:
+            return self.sibling_api_types_by_norm_title[norm]
         return None
 
     def get_listed_time(

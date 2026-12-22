@@ -179,13 +179,17 @@ _TRIAL_RE = re.compile(
     re.IGNORECASE,
 )
 
-# 4. store_content patterns (DLC, expansions, packs, in-game loot, bonus codes)
+# 4. store_content patterns (DLC, expansions, packs, in-game loot, bonus codes, cosmetics)
 _STORE_CONTENT_TITLE_RE = re.compile(
     r"\b(?:dlc|expansion|add-?on|season\s+pass|bonus\s+code|"
     r"in-game\s+(?:loot|item|content|currency|reward|bundle)|"
-    r"cosmetic\s+(?:pack|bundle|set)|soundtrack|artbook)\b|"
-    r"\b(?:costume|skin|memory|holiday|starter|booster|loot|item|dlc|"
-    r"weapon|character|hero|celebration|anniversary|content|expansion|bonus)\s+pack\b",
+    r"cosmetics?|skins?|outfits?|soundtrack|artbook)\b|"
+    r"\b(?:train|costume|skin|memory|holiday|starter|booster|loot|item|dlc|"
+    r"weapon|character|hero|celebration|anniversary|content|expansion|bonus)\s+pack\b|"
+    r"[:\-–—]\s*[^:\n]{0,80}\bpack\b"
+    r"(?:\s*[\(\[]\s*[a-z0-9.\s&/-]+\s*[\)\]])*"
+    r"(?:\s+(?:steam|epic|gog|pc|ubisoft))?"
+    r"(?:\s+(?:free\s+)?(?:giveaway|key|dlc))?\s*$",
     re.IGNORECASE,
 )
 _STORE_CONTENT_DESC_RE = re.compile(
@@ -645,6 +649,43 @@ def _store_tiebreak_rank(game: Game, tiebreak_map: Mapping[str, int]) -> int:
     return tiebreak_map.get(slug, other_rank)
 
 
+def resolve_sibling_api_types(
+    games: Sequence[Game],
+    api_types: Mapping[int, str | None] | None,
+) -> dict[int, str | None]:
+    """Inherit API type across active sibling rows sharing the same normalized title."""
+    from app.ingestion.normalizer import normalize_title
+
+    direct_map: dict[int, str | None] = {}
+    by_norm_title: dict[str, str] = {}
+    ordered_games = sorted(games, key=lambda row: int(getattr(row, "id", 0) or 0))
+    for game in ordered_games:
+        gid = int(getattr(game, "id", 0) or 0)
+        raw = api_types.get(gid) if api_types is not None else None
+        clean = (raw or "").strip() or None
+        direct_map[gid] = clean
+        if clean is not None and getattr(game, "status", "active") == "active":
+            norm = (
+                normalize_title(game.title or "")
+                or (getattr(game, "normalized_title", "") or "").strip().lower()
+            )
+            if norm and norm not in by_norm_title:
+                by_norm_title[norm] = clean
+
+    resolved: dict[int, str | None] = {}
+    for game in games:
+        gid = int(getattr(game, "id", 0) or 0)
+        if direct_map.get(gid) is not None:
+            resolved[gid] = direct_map[gid]
+            continue
+        norm = (
+            normalize_title(game.title or "")
+            or (getattr(game, "normalized_title", "") or "").strip().lower()
+        )
+        resolved[gid] = by_norm_title.get(norm) if norm else None
+    return resolved
+
+
 def rank_offers(
     games: Sequence[Game],
     *,
@@ -682,9 +723,10 @@ def rank_offers(
 
     items: list[RankedOffer] = []
     unclassified_titles: list[str] = []
+    effective_api_types = resolve_sibling_api_types(games, api_types)
 
     for game in games:
-        api_type = api_types.get(game.id) if api_types is not None else None
+        api_type = effective_api_types.get(game.id)
         classification = classify_offer(game, api_type=api_type)
         if classification.category == "non_game":
             if exclude_non_games:
