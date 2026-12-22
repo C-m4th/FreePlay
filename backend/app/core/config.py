@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     demo_mode: bool = False
+    demo_allow_live_send: bool = False
     serve_frontend: bool = True
 
     # Database (SQLite default; MySQL-ready via DATABASE_URL)

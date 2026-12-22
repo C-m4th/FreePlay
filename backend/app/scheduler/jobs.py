@@ -198,6 +198,11 @@ async def run_ingestion_job(
     gemini_client: GeminiClient | None = None,
 ) -> IngestionReport:
     """Execute one scheduled giveaway ingestion poll, alert on failures, and trigger broadcast."""
+    if settings.demo_mode:
+        now = datetime.now(UTC)
+        logger.info("Ingestion job skipped: actor=%s reason=demo_mode", actor)
+        return IngestionReport(started_at=now, finished_at=now)
+
     pipeline = IngestionPipeline(settings, sources=sources, http_client=http_client)
     with session_factory() as session:
         try:

@@ -106,14 +106,23 @@ def create_app(
     )
     logger = setup_logging(active_settings)
     is_testing = active_settings.app_env.strip().lower() == "testing"
-    should_start_scheduler = (
-        start_scheduler
-        if start_scheduler is not None
-        else (active_settings.enable_scheduler and not is_testing)
-    )
-    should_start_channels = (
-        start_channels if start_channels is not None else (not is_testing)
-    )
+    if active_settings.demo_mode:
+        # DEMO_MODE always forces scheduler, reconciliation, ingestion, and enrichment off.
+        should_start_scheduler = False
+        should_start_channels = (
+            start_channels
+            if start_channels is not None
+            else (active_settings.demo_allow_live_send and not is_testing)
+        )
+    else:
+        should_start_scheduler = (
+            start_scheduler
+            if start_scheduler is not None
+            else (active_settings.enable_scheduler and not is_testing)
+        )
+        should_start_channels = (
+            start_channels if start_channels is not None else (not is_testing)
+        )
 
     gemini_client = GeminiClient(active_settings)
     chat_rate_limiter = SlidingWindowRateLimiter(active_settings.chat_rate_limit_per_minute)
