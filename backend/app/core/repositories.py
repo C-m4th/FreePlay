@@ -916,6 +916,26 @@ class AuditLogRepository:
         )
 
     @staticmethod
+    def list_admin_activity(
+        session: Session,
+        *,
+        limit: int = 50,
+    ) -> list[AuditLog]:
+        """Return admin-facing activity rows excluding reconcile, dedup, cleanup, and skip noise."""
+        stmt = (
+            select(AuditLog)
+            .where(
+                ~AuditLog.event_type.startswith(RECONCILE_EVENT_PREFIX),
+                ~AuditLog.event_type.startswith("dedup."),
+                ~AuditLog.event_type.startswith("cleanup."),
+                ~AuditLog.event_type.startswith("ingest.skipped"),
+            )
+            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+            .limit(limit)
+        )
+        return list(session.scalars(stmt).all())
+
+    @staticmethod
     def get_latest_timestamp(session: Session, event_type: str) -> datetime | None:
         """Return the UTC timestamp of the latest audit row for ``event_type``, or None."""
         stmt = (
@@ -1237,3 +1257,31 @@ class BroadcastLogRepository:
             stmt = stmt.where(BroadcastLog.status == status)
         stmt = stmt.order_by(BroadcastLog.sent_at.desc(), BroadcastLog.id.desc()).limit(limit)
         return list(session.scalars(stmt).all())
+
+    @staticmethod
+    def list_recent_with_games(
+        session: Session,
+        *,
+        limit: int = 50,
+        channel_name: str | None = None,
+        status: str | None = None,
+    ) -> tuple[list[tuple[BroadcastLog, Game | None]], int]:
+        """Return recent broadcast logs joined with Game rows plus total matching count."""
+        conditions = []
+        if channel_name and channel_name.strip():
+            conditions.append(BroadcastLog.channel_name == channel_name.strip().lower())
+        if status and status.strip():
+            conditions.append(BroadcastLog.status == status.strip().lower())
+
+        count_stmt = select(func.count()).select_from(BroadcastLog)
+        items_stmt = select(BroadcastLog, Game).outerjoin(Game, BroadcastLog.game_id == Game.id)
+        if conditions:
+            count_stmt = count_stmt.where(*conditions)
+            items_stmt = items_stmt.where(*conditions)
+
+        total = int(session.scalar(count_stmt) or 0)
+        items_stmt = items_stmt.order_by(BroadcastLog.sent_at.desc(), BroadcastLog.id.desc()).limit(
+            limit
+        )
+        rows = [(log_row, game_row) for log_row, game_row in session.execute(items_stmt).all()]
+        return rows, total
