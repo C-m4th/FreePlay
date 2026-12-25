@@ -204,6 +204,30 @@ describe("ChatWidget", () => {
     expect(screen.getByText(REFUSAL_LABEL)).toBeInTheDocument();
   });
 
+  it("displays neutral Assistant badge (not Guardrail) for greeting replies", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () =>
+        jsonResponse({
+          answer: `Hi! I'm the FreePlay assistant.\n\n${REFUSAL_LABEL}`,
+          status: "answered",
+          game_ids: [],
+          is_fallback: true,
+          disclaimer: REFUSAL_LABEL,
+        }),
+      ),
+    );
+
+    render(<Harness initialOpen />);
+    await user.type(screen.getByPlaceholderText(/Ask about price/i), "hi");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+
+    expect(await screen.findByText("Assistant")).toBeInTheDocument();
+    expect(screen.queryByText("Guardrail")).not.toBeInTheDocument();
+    expect(screen.getByText(REFUSAL_LABEL)).toBeInTheDocument();
+  });
+
   it("handles HTTP 429 Retry-After countdown and disables submit until ready", async () => {
     vi.useFakeTimers();
     vi.stubGlobal(

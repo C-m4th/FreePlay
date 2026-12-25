@@ -69,12 +69,28 @@ function PlainAnswerText({
   );
 }
 
-function ReplyBadge({ status, isFallback }: { status?: ChatStatus; isFallback?: boolean }) {
+function ReplyBadge({
+  status,
+  isFallback,
+  disclaimer,
+}: {
+  status?: ChatStatus;
+  isFallback?: boolean;
+  disclaimer?: string;
+}) {
   if (status === "blocked" || status === "off_topic") {
     return (
       <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-200">
         <ShieldAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
         Guardrail
+      </span>
+    );
+  }
+  if (status === "answered" && isFallback && disclaimer?.startsWith("FreePlay assistant")) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-200">
+        <MessageSquare className="h-3 w-3 shrink-0" aria-hidden="true" />
+        Assistant
       </span>
     );
   }
@@ -334,7 +350,11 @@ export function ChatWidget({
                     className="space-y-2 rounded-2xl rounded-bl-sm border border-slate-800 bg-slate-900 px-3.5 py-2.5"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <ReplyBadge status={message.status} isFallback={message.isFallback} />
+                      <ReplyBadge
+                        status={message.status}
+                        isFallback={message.isFallback}
+                        disclaimer={message.disclaimer}
+                      />
                     </div>
                     <PlainAnswerText text={message.text} allowedClaimUrls={allowedClaimUrls} />
                     {message.disclaimer && (

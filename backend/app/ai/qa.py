@@ -14,6 +14,7 @@ from app.ai.catalog_intent import (
     CATALOG_LIST_LIMIT,
     build_plain_catalog_reply,
     detect_catalog_intent,
+    match_web_greeting,
 )
 from app.ai.client import FALLBACK_MODEL_NAME, GeminiClient
 from app.ai.disclaimer import disclaimer_for, inject_disclaimer
@@ -371,7 +372,27 @@ class GroundedQA:
                 game_ids=[],
             )
 
-        if (catalog_intent := detect_catalog_intent(q, game_scoped=game_id is not None)) is not None:
+        if (greeting_reply := match_web_greeting(q)) is not None:
+            return self._finish(
+                session,
+                started=started,
+                text=greeting_reply,
+                status="answered",
+                is_fallback=True,
+                is_refusal=True,
+                reason="greeting:friendly",
+                model_name=GUARDRAIL_MODEL_NAME,
+                succeeded=True,
+                game_ids=[],
+            )
+
+        if (
+            catalog_intent := detect_catalog_intent(
+                q,
+                game_scoped=game_id is not None,
+                include_vague_and_slash=True,
+            )
+        ) is not None:
             page = GameRepository.list_ranked_games(
                 session,
                 store=catalog_intent.store_slug,

@@ -113,6 +113,7 @@ _CATALOG_FILLER_WORDS = frozenset(
         "are",
         "at",
         "available",
+        "best",
         "can",
         "check",
         "current",
@@ -142,6 +143,7 @@ _CATALOG_FILLER_WORDS = frozenset(
         "listing",
         "me",
         "new",
+        "newest",
         "now",
         "offer",
         "offers",
@@ -167,6 +169,126 @@ _CATALOG_FILLER_WORDS = frozenset(
         "you",
     }
 )
+
+GREETING_PHRASES = frozenset(
+    {
+        "hi",
+        "hii",
+        "hiii",
+        "hello",
+        "hey",
+        "heyy",
+        "hiya",
+        "yo",
+        "sup",
+        "greetings",
+        "hi there",
+        "hello there",
+        "hey there",
+        "good morning",
+        "good afternoon",
+        "good evening",
+    }
+)
+
+_VAGUE_WEB_CATALOG_PHRASES = frozenset(
+    {
+        "latest",
+        "latest game",
+        "latest games",
+        "latest deal",
+        "latest deals",
+        "latest offer",
+        "latest offers",
+        "latest giveaway",
+        "latest giveaways",
+        "new",
+        "new game",
+        "new games",
+        "new deal",
+        "new deals",
+        "new offer",
+        "new offers",
+        "new giveaway",
+        "new giveaways",
+        "newest",
+        "newest game",
+        "newest games",
+        "newest deal",
+        "newest deals",
+        "newest offer",
+        "newest offers",
+        "newest giveaway",
+        "newest giveaways",
+        "best",
+        "best game",
+        "best games",
+        "best deal",
+        "best deals",
+        "best offer",
+        "best offers",
+        "best giveaway",
+        "best giveaways",
+        "what's new",
+        "whats new",
+        "what is new",
+        "show all",
+        "show games",
+        "show free games",
+        "show deals",
+        "show offers",
+        "show giveaways",
+        "list",
+        "list all",
+        "list games",
+        "list deals",
+        "list offers",
+        "game",
+        "games",
+        "free",
+        "free game",
+        "free games",
+        "deals",
+        "free deals",
+        "giveaways",
+        "free giveaways",
+        "any games",
+        "any new games",
+        "any free games",
+        "what games",
+        "what's free",
+        "whats free",
+        "what is free",
+        "top games",
+        "top giveaways",
+    }
+)
+
+_SLASH_STORE_COMMANDS: dict[str, str] = {
+    "steam": "steam",
+    "epic": "epic",
+    "epicgames": "epic",
+    "gog": "gog",
+    "itch": "itch",
+    "itchio": "itch",
+    "indiegala": "indiegala",
+    "stove": "stove",
+    "microsoft": "microsoft",
+    "xbox": "microsoft",
+    "ubisoft": "ubisoft",
+}
+
+
+def match_web_greeting(text: str | None) -> str | None:
+    """Return a friendly web-chat greeting suggesting starter prompts, else None."""
+    cleaned = " ".join((text or "").strip().lower().split()).rstrip("!?.,;: ")
+    if cleaned in GREETING_PHRASES:
+        return (
+            "Hi! I'm the FreePlay assistant. Ask me about active free PC game giveaways — "
+            'for example, try "Which full games end soonest?", "Show playtests", '
+            '"Steam games", or ask about a game\'s normal price, category, or end date.'
+        )
+    return None
 
 
 @dataclass(frozen=True)
@@ -217,13 +339,36 @@ def detect_catalog_intent(
     question: str | None,
     *,
     game_scoped: bool = False,
+    include_vague_and_slash: bool = False,
 ) -> CatalogIntent | None:
     """Return CatalogIntent for store, category, or full-catalog listing queries, else None."""
-    if game_scoped:
-        return None
     normalized = normalize_text(question or "", MAX_QUESTION_CHARS)
     if not normalized or detect_prompt_injection(normalized):
         return None
+
+    if include_vague_and_slash and normalized.startswith("/"):
+        body = normalized.lstrip("/").strip()
+        if not body:
+            return None
+        parts = body.split(None, 1)
+        cmd_low = parts[0].lower().rstrip("?!.,;:")
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if cmd_low == "latest":
+            if rest:
+                s_slug, c_slug = parse_latest_args(rest)
+                return CatalogIntent(store_slug=s_slug, category=c_slug)
+            return CatalogIntent(store_slug=None, category=None)
+        if cmd_low in _SLASH_STORE_COMMANDS and not rest:
+            return CatalogIntent(store_slug=_SLASH_STORE_COMMANDS[cmd_low], category=None)
+        normalized = body
+        game_scoped = False
+
+    if game_scoped:
+        return None
+
+    cleaned_phrase = " ".join(normalized.lower().strip().rstrip("?!.,;: ").split())
+    if include_vague_and_slash and cleaned_phrase in _VAGUE_WEB_CATALOG_PHRASES:
+        return CatalogIntent(store_slug=None, category=None)
 
     matched_stores: list[tuple[str, re.Pattern[str]]] = [
         (slug, pattern) for slug, pattern in _STORE_PATTERNS if pattern.search(normalized)
@@ -252,7 +397,6 @@ def detect_catalog_intent(
             return CatalogIntent(store_slug=store_slug, category=category)
         return None
 
-    cleaned_phrase = " ".join(normalized.lower().strip().rstrip("?!.,;: ").split())
     if cleaned_phrase in _GENERAL_CATALOG_PHRASES:
         return CatalogIntent(store_slug=None, category=None)
     return None
@@ -295,6 +439,29 @@ def catalog_header(
     return f"{total} active free PC game {noun}:"
 
 
+def plain_showing_note(
+    total: int,
+    shown: int,
+    store_slug: str | None,
+    *,
+    category: str | None = None,
+) -> str | None:
+    """Return the shared 'Showing X of Y active ...' line when more giveaways exist."""
+    if total <= shown:
+        return None
+    if category:
+        cat_plural = CATEGORY_PLURALS.get(category, "offers")
+        if store_slug:
+            return (
+                f"Showing {shown} of {total} active "
+                f"{store_display_name(store_slug)} {cat_plural}."
+            )
+        return f"Showing {shown} of {total} active {cat_plural}."
+    if store_slug:
+        return f"Showing {shown} of {total} active {store_display_name(store_slug)} giveaways."
+    return f"Showing {shown} of {total} active free PC game giveaways."
+
+
 def catalog_more_line(total: int, shown: int, store_slug: str | None) -> str | None:
     """Return the overflow hint line when more items exist than shown."""
     remaining = total - shown
@@ -332,14 +499,17 @@ def build_plain_catalog_reply(
             f"{idx}. {game.title} [{cls.short_label}] — {store_name}{worth} | "
             f"Ends: {expiry} | Claim: {claim}"
         )
+    showing = plain_showing_note(total, len(selected), store_slug, category=category)
     more = catalog_more_line(total, len(selected), store_slug)
     also = format_also_available_note(
         hidden_category_counts,
         store_slug=store_slug,
         rank_order=rank_order,
     )
-    if more or also:
+    if showing or more or also:
         lines.append("")
+        if showing:
+            lines.append(showing)
         if more:
             lines.append(more)
         if also:
@@ -349,11 +519,14 @@ def build_plain_catalog_reply(
 
 __all__ = [
     "CATALOG_LIST_LIMIT",
+    "GREETING_PHRASES",
     "CatalogIntent",
     "build_plain_catalog_reply",
     "catalog_header",
     "catalog_more_line",
     "catalog_zero_match_message",
     "detect_catalog_intent",
+    "match_web_greeting",
     "parse_latest_args",
+    "plain_showing_note",
 ]
