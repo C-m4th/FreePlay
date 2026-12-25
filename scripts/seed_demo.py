@@ -31,6 +31,7 @@ from app.models.broadcast_log import BroadcastLog
 from app.models.game import Game
 
 DEFAULT_DEMO_DB = BACKEND_DIR / "freeplay_demo.db"
+DEFAULT_SOONEST_HOURS = 12.0
 FORBIDDEN_PATHS = (
     (BACKEND_DIR / "freeplay.db").resolve(),
     (REPO_ROOT / "freeplay.db").resolve(),
@@ -87,7 +88,7 @@ def is_forbidden_db_path(target: Path) -> bool:
     return resolved in FORBIDDEN_PATHS
 
 
-def build_demo_specs() -> list[DemoGameSpec]:
+def build_demo_specs(*, soonest_hours: float = DEFAULT_SOONEST_HOURS) -> list[DemoGameSpec]:
     """Return 27 fictional rows: 25 visible (3 unsent) + 1 expired + 1 active non-game.
 
     Titles and descriptions intentionally avoid the standalone word 'demo' because
@@ -109,7 +110,7 @@ def build_demo_specs() -> list[DemoGameSpec]:
             worth="$14.99",
             genres=("Action", "Racing"),
             platforms=("PC", "Steam"),
-            end_offset=timedelta(hours=3, minutes=15),
+            end_offset=timedelta(hours=soonest_hours),
             first_seen_offset=timedelta(minutes=30),
             published_offset=timedelta(hours=2),
             api_type="Game",
@@ -663,17 +664,74 @@ def build_demo_specs() -> list[DemoGameSpec]:
     ]
 
 
+def _format_spec_end_utc(spec: DemoGameSpec, anchor: datetime) -> str:
+    if spec.end_offset is None:
+        return "Limited time"
+    end_dt = (anchor + spec.end_offset).astimezone(UTC)
+    return f"{end_dt.strftime('%B')} {end_dt.day}, {end_dt.strftime('%Y %H:%M UTC')}"
+
+
+def format_answer_key(
+    specs: list[DemoGameSpec],
+    anchor: datetime,
+    *,
+    soonest_hours: float = DEFAULT_SOONEST_HOURS,
+) -> str:
+    """Build a facilitator Answer Key matching the seeded fictional usability-study DB."""
+    by_id = {spec.game_id: spec for spec in specs}
+
+    def _line(spec: DemoGameSpec) -> str:
+        worth = f" | worth {spec.worth}" if spec.worth else ""
+        return f"  - {spec.title} (id={spec.game_id}{worth} | ends {_format_spec_end_utc(spec, anchor)})"
+
+    lines = [
+        f"=== FreePlay Demo Answer Key (anchor {_format_spec_end_utc(DemoGameSpec(0, '', '', '', '', '', None, '', None, (), (), timedelta(0), timedelta(0), timedelta(0)), anchor)}, soonest {soonest_hours:g}h) ===",
+        "Full game ending soonest (<24h live seconds countdown):",
+        _line(by_id[1]),
+        "Epic DLC that needs a base game:",
+        _line(by_id[13]),
+        "Key giveaways:",
+        _line(by_id[10]),
+        _line(by_id[11]),
+        _line(by_id[12]),
+        "Playtests / Betas:",
+        _line(by_id[20]),
+        _line(by_id[21]),
+        _line(by_id[22]),
+        "Trials / Free weekends:",
+        _line(by_id[23]),
+        _line(by_id[24]),
+        "Xbox / Microsoft Store item:",
+        _line(by_id[7]),
+        "Unsent Broadcast Now demo games (oldest first):",
+        _line(by_id[10]),
+        _line(by_id[2]),
+        _line(by_id[1]),
+    ]
+    return "\n".join(lines)
+
+
+def _validate_soonest_hours(value: float) -> float:
+    if not (0.5 <= value < 24.0):
+        raise ValueError(
+            f"--soonest-hours must be in [0.5, 24.0) so the live seconds countdown stays visible (got {value})."
+        )
+    return float(value)
+
+
 def seed_demo_database(
     db_path: Path,
     *,
     reset: bool = False,
     now: datetime | None = None,
+    soonest_hours: float = DEFAULT_SOONEST_HOURS,
 ) -> dict[str, int]:
     """Create and populate a fictional demo SQLite database; refuses freeplay.db."""
     if is_forbidden_db_path(db_path):
         raise ValueError(
             f"Refusing to seed '{db_path}'. seed_demo.py never writes to freeplay.db."
         )
+    hours = _validate_soonest_hours(soonest_hours)
 
     anchor = _parse_now(None) if now is None else _parse_now(now.isoformat())
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -691,7 +749,7 @@ def seed_demo_database(
     Base.metadata.create_all(bind=engine)
     factory = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
-    specs = build_demo_specs()
+    specs = build_demo_specs(soonest_hours=hours)
     try:
         with factory() as session:
             existing_count = len(session.scalars(select(Game.id)).all())
@@ -872,6 +930,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional ISO-8601 UTC anchor timestamp for reproducible seeding.",
     )
+    parser.add_argument(
+        "--soonest-hours",
+        type=float,
+        default=DEFAULT_SOONEST_HOURS,
+        help="Hours until the soonest full game expires (default: 12, must be in [0.5, 24)).",
+    )
     args = parser.parse_args(argv)
 
     if is_forbidden_db_path(args.db_path):
@@ -882,8 +946,19 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    try:
+        hours = _validate_soonest_hours(args.soonest_hours)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
     anchor = _parse_now(args.now)
-    summary: dict[str, Any] = seed_demo_database(args.db_path, reset=args.reset, now=anchor)
+    summary: dict[str, Any] = seed_demo_database(
+        args.db_path,
+        reset=args.reset,
+        now=anchor,
+        soonest_hours=hours,
+    )
     if summary.get("skipped"):
         print(
             f"Demo database already populated at {args.db_path} ({summary['games']} rows). "
@@ -895,6 +970,8 @@ def main(argv: list[str] | None = None) -> int:
         f"games={summary['games']}, visible_expected={summary['visible_expected']}, "
         f"unsent_games={summary['unsent_games']}, sent_logs={summary['sent_logs']}"
     )
+    print()
+    print(format_answer_key(build_demo_specs(soonest_hours=hours), anchor, soonest_hours=hours))
     return 0
 
 

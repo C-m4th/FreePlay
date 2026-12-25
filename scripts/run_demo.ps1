@@ -12,12 +12,15 @@
     By default, live sends and bot channels are forced OFF.
 .PARAMETER Port
     TCP port for Uvicorn on 127.0.0.1 (default: 8000).
+.PARAMETER SoonestHours
+    Hours until the soonest full game expires when seeding (default: 12, must be < 24).
 #>
 [CmdletBinding()]
 param(
     [switch]$Reseed,
     [switch]$AllowLiveSend,
-    [int]$Port = 8000
+    [int]$Port = 8000,
+    [double]$SoonestHours = 12
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,8 +48,8 @@ if (-not (Test-Path -LiteralPath $PythonExe -PathType Leaf)) {
 }
 
 if ($Reseed -or -not (Test-Path -LiteralPath $DemoDbPath -PathType Leaf)) {
-    Write-Host "Seeding fictional demo database at $DemoDbPath ..." -ForegroundColor Cyan
-    & $PythonExe $SeedScript --db-path $DemoDbPath --reset
+    Write-Host "Seeding fictional demo database at $DemoDbPath (soonest=${SoonestHours}h) ..." -ForegroundColor Cyan
+    & $PythonExe $SeedScript --db-path $DemoDbPath --reset --soonest-hours $SoonestHours
     if ($LASTEXITCODE -ne 0) {
         exit $LASTEXITCODE
     }

@@ -52,6 +52,8 @@ backend\.venv\Scripts\python.exe scripts\seed_demo.py --reset
 
 Open **http://127.0.0.1:8000** in your browser. You will see the `"Demo data — not real offers"` banner, 25 fictional giveaways across all 6 category tabs and 8 store chips (with 3 active offers intentionally left unsent for Broadcast Now demos), local SVG artwork (no external hotlinks), and the working offline **Ask FreePlay** chat widget. Press `Ctrl+C` to stop.
 
+> **Before each usability study session day:** run `.\scripts\run_demo.ps1 -Reseed` (optional: `-SoonestHours 12`, default `12`, must stay `< 24`) so the soonest full game's live **seconds countdown** stays fresh all session and the terminal prints the **FreePlay Demo Answer Key** (soonest full game, Epic DLC needing base game, key giveaways, playtests, trials, Xbox item, and unsent Broadcast Now rows with exact UTC end times).
+
 ### Three Run Modes (Windows PowerShell)
 
 The **demo database path** is set by `DATABASE_URL=sqlite:///./freeplay_demo.db` (inside `scripts/run_demo.ps1`, without modifying `backend/.env`) and defaults to `backend\freeplay_demo.db` in `scripts/seed_demo.py` (overridable via `--db-path`). `seed_demo.py` **hard-refuses** any path named `freeplay.db` (exit code `2`).

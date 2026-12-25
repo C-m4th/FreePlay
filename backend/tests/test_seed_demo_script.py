@@ -142,3 +142,61 @@ def test_seed_demo_populates_all_categories_stores_edge_cases_and_three_unsent(
                 assert count >= 1, f"Store chip '{chip}' is empty in demo seed"
     finally:
         engine.dispose()
+
+
+def test_seed_demo_soonest_hours_and_answer_key_output(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--soonest-hours defaults to 12h, rejects >=24h, and prints facilitator Answer Key."""
+    from datetime import timedelta
+
+    seed_demo = _load_seed_demo()
+    anchor = datetime(2026, 12, 26, 8, 0, 0, tzinfo=UTC)
+    db_default = tmp_path / "demo_default.db"
+    db_custom = tmp_path / "demo_custom.db"
+
+    assert seed_demo.main(["--db-path", str(db_default), "--reset", "--now", anchor.isoformat()]) == 0
+    out_default = capsys.readouterr().out
+    assert "FreePlay Demo Answer Key" in out_default
+    assert "soonest 12h" in out_default
+    assert "Starward Drift (Steam) Giveaway" in out_default
+    assert "Frostline Frontier: Winter Train Pack" in out_default
+    assert "Crimson Beacon Steam Key Giveaway" in out_default
+    assert "Echo Quarry Playtest (Steam) Giveaway" in out_default
+    assert "Baywatch Tactics Free Weekend Giveaway" in out_default
+    assert "Pixel Rover (Xbox) Giveaway" in out_default
+    assert "December 26, 2026 20:00 UTC" in out_default
+
+    # Custom 8h window updates end_date and Answer Key.
+    assert (
+        seed_demo.main(
+            [
+                "--db-path",
+                str(db_custom),
+                "--reset",
+                "--now",
+                anchor.isoformat(),
+                "--soonest-hours",
+                "8",
+            ]
+        )
+        == 0
+    )
+    out_custom = capsys.readouterr().out
+    assert "soonest 8h" in out_custom
+    assert "December 26, 2026 16:00 UTC" in out_custom
+
+    engine = create_engine(f"sqlite:///{db_custom.resolve().as_posix()}", future=True)
+    try:
+        with sessionmaker(bind=engine)() as session:
+            soonest = session.get(Game, 1)
+            assert soonest is not None and soonest.end_date is not None
+            end_utc = soonest.end_date.replace(tzinfo=UTC) if soonest.end_date.tzinfo is None else soonest.end_date.astimezone(UTC)
+            assert end_utc == anchor + timedelta(hours=8)
+    finally:
+        engine.dispose()
+
+    # Reject out-of-range soonest hours so the live seconds countdown always stays active.
+    assert seed_demo.main(["--db-path", str(db_custom), "--soonest-hours", "24"]) == 2
+    assert seed_demo.main(["--db-path", str(db_custom), "--soonest-hours", "0.2"]) == 2
