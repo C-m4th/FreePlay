@@ -493,7 +493,7 @@ def build_plain_catalog_reply(
         ) or classify_offer(game)
         store_name = resolve_display_store_name(game.store, game.title)
         worth = f" | Worth: {game.worth}" if game.worth else ""
-        expiry = format_end_date(game.end_date)
+        expiry = format_end_date(game.end_date) or "Limited time (check store page)"
         claim = (game.claim_url or "").strip() or "Check official store page"
         lines.append(
             f"{idx}. {game.title} [{cls.short_label}] — {store_name}{worth} | "

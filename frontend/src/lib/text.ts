@@ -3,20 +3,8 @@ import { isSafeHttpsUrl } from "./urls";
 export type TextSegment =
   { kind: "text"; value: string } | { kind: "link"; value: string; href: string };
 
-const TRAILING_BOUNDARY_CHARS = new Set([
-  ".",
-  ",",
-  ";",
-  ":",
-  "!",
-  "?",
-  ")",
-  "]",
-  "}",
-  '"',
-  "'",
-  ">",
-]);
+const TRAILING_PUNCT_CHARS = new Set([".", ",", ";", ":", "!", "?"]);
+const CLOSING_DELIM_CHARS = new Set([")", "]", "}", '"', "'", ">"]);
 
 /**
  * Removes a duplicated trailing disclaimer string from a chat answer when the
@@ -36,7 +24,14 @@ function isValidBoundaryAfter(text: string, endIndex: number): boolean {
     return true;
   }
   const next = text[endIndex];
-  return /\s/.test(next) || TRAILING_BOUNDARY_CHARS.has(next);
+  if (/\s/.test(next) || CLOSING_DELIM_CHARS.has(next)) {
+    return true;
+  }
+  if (TRAILING_PUNCT_CHARS.has(next)) {
+    const afterPunct = text[endIndex + 1];
+    return afterPunct === undefined || /\s/.test(afterPunct) || CLOSING_DELIM_CHARS.has(afterPunct);
+  }
+  return false;
 }
 
 /**

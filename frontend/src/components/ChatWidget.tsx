@@ -32,6 +32,7 @@ interface ChatMessage {
   status?: ChatStatus;
   isFallback?: boolean;
   disclaimer?: string;
+  claimUrls?: string[];
 }
 
 interface StarterPrompt {
@@ -57,9 +58,9 @@ function PlainAnswerText({
             href={segment.href}
             target="_blank"
             rel="noopener noreferrer"
-            className="break-all font-medium text-emerald-400 underline decoration-emerald-500/50 underline-offset-2 hover:text-emerald-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 rounded-sm"
+            className="font-medium text-emerald-400 underline decoration-emerald-500/50 underline-offset-2 hover:text-emerald-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 rounded-sm"
           >
-            {segment.value}
+            Claim link
           </a>
         ) : (
           <span key={index}>{segment.value}</span>
@@ -225,6 +226,7 @@ export function ChatWidget({
           status: response.status,
           isFallback: response.is_fallback,
           disclaimer: response.disclaimer,
+          claimUrls: Array.isArray(response.claim_urls) ? response.claim_urls : undefined,
         },
       ]);
       setInput("");
@@ -356,7 +358,14 @@ export function ChatWidget({
                         disclaimer={message.disclaimer}
                       />
                     </div>
-                    <PlainAnswerText text={message.text} allowedClaimUrls={allowedClaimUrls} />
+                    <PlainAnswerText
+                      text={message.text}
+                      allowedClaimUrls={
+                        Array.isArray(message.claimUrls)
+                          ? new Set(message.claimUrls)
+                          : allowedClaimUrls
+                      }
+                    />
                     {message.disclaimer && (
                       <p className="border-t border-slate-800 pt-1.5 text-[11px] leading-snug text-slate-500">
                         {message.disclaimer}

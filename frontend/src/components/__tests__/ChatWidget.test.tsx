@@ -174,11 +174,55 @@ describe("ChatWidget", () => {
     expect(await screen.findByText("AI answer")).toBeInTheDocument();
     const links = screen.getAllByRole("link");
     expect(links).toHaveLength(1);
+    expect(links[0]).toHaveTextContent("Claim link");
     expect(links[0]).toHaveAttribute("href", "https://www.gamerpower.com/open/orbit-drift");
     expect(links[0]).toHaveAttribute("target", "_blank");
     expect(links[0]).toHaveAttribute("rel", "noopener noreferrer");
     expect(screen.getByText(/<script>alert\(1\)<\/script>/)).toBeInTheDocument();
     expect(screen.getByText(AI_LABEL)).toBeInTheDocument();
+  });
+
+  it("linkifies every exact URL from response claim_urls as Claim link while keeping lookalikes plain text", async () => {
+    const user = userEvent.setup();
+    const urlA = "https://example.com/demo/game-a";
+    const urlB = "https://example.com/demo/game-b";
+    const rawAnswer = [
+      `1. Game A | Claim: ${urlA}`,
+      `2. Game B | Claim: ${urlB}`,
+      "Lookalikes: https://example.com/demo/game-a-evil https://example.com/demo/game-b?x=1",
+      "https://evil-example.com/demo/game-a [md](https://evil.example/x) <a href='https://evil.example'>x</a>",
+      TEMPLATE_LABEL,
+    ].join("\n");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () =>
+        jsonResponse({
+          answer: rawAnswer,
+          status: "answered",
+          game_ids: [1, 2],
+          is_fallback: true,
+          disclaimer: TEMPLATE_LABEL,
+          claim_urls: [urlA, urlB],
+        }),
+      ),
+    );
+
+    render(<Harness initialOpen allowedUrls={new Set()} />);
+    await user.type(screen.getByPlaceholderText(/Ask about price/i), "/latest");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+
+    const links = await screen.findAllByRole("link", { name: "Claim link" });
+    expect(links).toHaveLength(2);
+    expect(links[0]).toHaveAttribute("href", urlA);
+    expect(links[1]).toHaveAttribute("href", urlB);
+    for (const link of links) {
+      expect(link).toHaveAttribute("target", "_blank");
+      expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    }
+    expect(screen.getByText(/game-a-evil/)).toBeInTheDocument();
+    expect(screen.getByText(/evil-example\.com/)).toBeInTheDocument();
+    expect(screen.getByText(/\[md\]\(https:\/\/evil\.example\/x\)/)).toBeInTheDocument();
+    expect(screen.getByText(/<a href='https:\/\/evil\.example'>x<\/a>/)).toBeInTheDocument();
   });
 
   it("displays Guardrail badge for off_topic/blocked responses", async () => {

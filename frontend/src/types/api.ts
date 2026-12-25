@@ -80,4 +80,5 @@ export interface ChatResponse {
   game_ids: number[];
   is_fallback: boolean;
   disclaimer: string;
+  claim_urls?: string[];
 }

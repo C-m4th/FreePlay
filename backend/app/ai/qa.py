@@ -3,7 +3,7 @@
 import re
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from sqlalchemy.orm import Session
@@ -44,6 +44,7 @@ from app.ai.prompts import (
 from app.ai.schemas import QAAnswerOutput, parse_strict_json
 from app.ai.telemetry import log_ai_call
 from app.core.config import Settings
+from app.core.display import sanitize_claim_url
 from app.core.ranking import classify_offer
 from app.core.repositories import GameRepository
 from app.core.visibility import VisibilityContext
@@ -70,6 +71,7 @@ class ChatResult:
     game_ids: list[int]
     disclaimer: str
     latency_ms: float
+    claim_urls: list[str] = field(default_factory=list)
 
 
 def _is_empty(value: Any) -> bool:
@@ -275,6 +277,7 @@ class GroundedQA:
         succeeded: bool,
         game_ids: list[int],
         is_refusal: bool | None = None,
+        claim_urls: list[str] | None = None,
     ) -> ChatResult:
         latency_ms = (time.perf_counter() - started) * 1000.0
         log_ai_call(
@@ -296,7 +299,17 @@ class GroundedQA:
             game_ids=game_ids,
             disclaimer=disclaimer_for(is_fallback, is_refusal=resolved_refusal),
             latency_ms=latency_ms,
+            claim_urls=list(claim_urls or []),
         )
+
+    @staticmethod
+    def _extract_safe_claim_urls(games: Sequence[Game]) -> list[str]:
+        seen: dict[str, None] = {}
+        for game in games:
+            safe = sanitize_claim_url(game.claim_url)
+            if safe:
+                seen.setdefault(safe, None)
+        return list(seen.keys())
 
     def _validate_model_answer(
         self,
@@ -425,6 +438,7 @@ class GroundedQA:
                     succeeded=False,
                     game_ids=[],
                 )
+            shown_catalog = catalog_games[:CATALOG_LIST_LIMIT]
             return self._finish(
                 session,
                 started=started,
@@ -445,6 +459,7 @@ class GroundedQA:
                 model_name="catalog-db",
                 succeeded=True,
                 game_ids=[g.id for g in catalog_games],
+                claim_urls=self._extract_safe_claim_urls(shown_catalog),
             )
 
         scoped = game_id is not None
@@ -507,6 +522,11 @@ class GroundedQA:
                 game_scoped=scoped,
                 classifications=classifications,
             )
+            cited_pool = [
+                g
+                for g in all_active
+                if g.id in set(game_ids) or (g.claim_url and g.claim_url in fallback.answer)
+            ]
             return self._finish(
                 session,
                 started=started,
@@ -517,6 +537,11 @@ class GroundedQA:
                 model_name=FALLBACK_MODEL_NAME,
                 succeeded=False,
                 game_ids=game_ids,
+                claim_urls=(
+                    self._extract_safe_claim_urls(cited_pool)
+                    if fallback.status == "answered"
+                    else []
+                ),
             )
 
         metadata_list = [
@@ -548,6 +573,11 @@ class GroundedQA:
                 game_scoped=scoped,
                 classifications=classifications,
             )
+            cited_pool = [
+                g
+                for g in all_active
+                if g.id in set(game_ids) or (g.claim_url and g.claim_url in fallback.answer)
+            ]
             return self._finish(
                 session,
                 started=started,
@@ -558,8 +588,18 @@ class GroundedQA:
                 model_name=model_name,
                 succeeded=False,
                 game_ids=game_ids,
+                claim_urls=(
+                    self._extract_safe_claim_urls(cited_pool)
+                    if fallback.status == "answered"
+                    else []
+                ),
             )
 
+        cited_pool = [
+            g
+            for g in all_active
+            if g.id in set(game_ids) or (g.claim_url and g.claim_url in output.answer)
+        ]
         return self._finish(
             session,
             started=started,
@@ -570,4 +610,9 @@ class GroundedQA:
             model_name=model_name,
             succeeded=True,
             game_ids=game_ids,
+            claim_urls=(
+                self._extract_safe_claim_urls(cited_pool)
+                if output.status == "answered"
+                else []
+            ),
         )

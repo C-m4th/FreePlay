@@ -68,4 +68,5 @@ async def chat(
         game_ids=result.game_ids,
         is_fallback=result.is_fallback,
         disclaimer=result.disclaimer,
+        claim_urls=result.claim_urls,
     )

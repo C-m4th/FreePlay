@@ -22,3 +22,4 @@ class ChatResponse(BaseModel):
     game_ids: list[int]
     is_fallback: bool
     disclaimer: str
+    claim_urls: list[str] = Field(default_factory=list)
