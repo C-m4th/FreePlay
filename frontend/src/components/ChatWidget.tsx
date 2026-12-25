@@ -130,6 +130,7 @@ export function ChatWidget({
   const inputId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const wasOpenRef = useRef(false);
   const msgCounterRef = useRef(0);
@@ -171,7 +172,11 @@ export function ChatWidget({
   }, [retrySeconds]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView?.({ block: "nearest" });
+    const container = scrollContainerRef.current;
+    if (container) {
+      container.scrollTop = container.scrollHeight;
+    }
+    endRef.current?.scrollIntoView?.({ block: "end" });
   }, [messages.length, sending]);
 
   const targetTitle = scopedGame?.title ?? sampleGameTitle ?? "this game";
@@ -246,6 +251,15 @@ export function ChatWidget({
     }
   };
 
+  const handleClearChat = () => {
+    if (sending) {
+      return;
+    }
+    setMessages([]);
+    setError(null);
+    inputRef.current?.focus();
+  };
+
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     void submitQuestion(input);
@@ -273,23 +287,35 @@ export function ChatWidget({
           role="dialog"
           aria-modal="false"
           aria-labelledby={titleId}
-          className="fixed inset-x-3 bottom-20 z-50 flex max-h-[75vh] flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-950 shadow-2xl shadow-black/60 sm:inset-x-auto sm:right-6 sm:bottom-20 sm:w-[25rem]"
+          className="fixed inset-x-0 bottom-0 z-50 flex max-h-[80vh] flex-col overflow-hidden rounded-t-2xl border-t border-slate-700 bg-slate-950 shadow-2xl shadow-black/60 sm:inset-x-auto sm:right-6 sm:bottom-20 sm:max-h-[min(70vh,calc(100vh-9rem))] sm:w-[25rem] sm:rounded-2xl sm:border"
         >
-          <div className="flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-4 py-3">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-4 py-3">
             <div className="min-w-0">
               <h2 id={titleId} className="text-sm font-semibold text-white">
                 Ask FreePlay
               </h2>
               <p className="text-[11px] text-slate-400">Grounded giveaway Q&amp;A</p>
             </div>
-            <button
-              type="button"
-              onClick={() => onOpenChange(false)}
-              aria-label="Close chat"
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearChat}
+                  disabled={sending}
+                  className="rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-300 transition-colors hover:border-slate-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                >
+                  Clear chat
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onOpenChange(false)}
+                aria-label="Close chat"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
           </div>
 
           {scopedGame && (
@@ -308,7 +334,7 @@ export function ChatWidget({
             </div>
           )}
 
-          <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
+          <div ref={scrollContainerRef} className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
             <div className="flex items-start gap-2 rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-2 text-[11px] leading-relaxed text-slate-400">
               <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
               <p>

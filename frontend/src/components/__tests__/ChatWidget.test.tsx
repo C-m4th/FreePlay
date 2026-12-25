@@ -316,4 +316,39 @@ describe("ChatWidget", () => {
     });
     expect(input).toHaveValue("When does it end?");
   });
+
+  it("uses 70vh desktop bottom-right and mobile bottom-sheet layout and supports Clear chat", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () =>
+        jsonResponse({
+          answer: `Orbit Drift is $14.99.\n\n${TEMPLATE_LABEL}`,
+          status: "answered",
+          game_ids: [42],
+          is_fallback: true,
+          disclaimer: TEMPLATE_LABEL,
+          claim_urls: [],
+        }),
+      ),
+    );
+
+    render(<Harness initialOpen initialGame={buildGame()} />);
+    const dialog = screen.getByRole("dialog", { name: "Ask FreePlay" });
+    expect(dialog.className).toContain("inset-x-0");
+    expect(dialog.className).toContain("bottom-0");
+    expect(dialog.className).toContain("rounded-t-2xl");
+    expect(dialog.className).toContain("70vh");
+    expect(dialog.className).toContain("sm:right-6");
+
+    expect(screen.queryByRole("button", { name: "Clear chat" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Which full games end soonest?" }));
+    expect(await screen.findByText("Orbit Drift is $14.99.")).toBeInTheDocument();
+
+    const clearBtn = screen.getByRole("button", { name: "Clear chat" });
+    await user.click(clearBtn);
+    expect(screen.queryByText("Orbit Drift is $14.99.")).not.toBeInTheDocument();
+    expect(screen.getByText("Which full games end soonest?")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Ask about price/i)).toHaveFocus();
+  });
 });
