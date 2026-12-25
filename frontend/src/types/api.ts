@@ -134,3 +134,66 @@ export interface BroadcastHistoryResponse {
   items: BroadcastHistoryItem[];
   total: number;
 }
+
+export interface BroadcastNowRequest {
+  dry_run: boolean;
+  channel_names?: string[] | null;
+  game_ids?: number[] | null;
+  override_flood_guard?: boolean;
+  retry_abandoned?: boolean;
+}
+
+export interface BroadcastPreviewTarget {
+  game_id: number;
+  title: string;
+  store_display: string;
+  offer_category_label: string;
+  channels: string[];
+}
+
+export interface BroadcastDryRunResponse {
+  dry_run: true;
+  demo_mode: boolean;
+  demo_allow_live_send: boolean;
+  live_send_blocked: boolean;
+  blocked_reason: string | null;
+  flood_guard_applied: boolean;
+  max_age_hours: number | null;
+  limit: number | null;
+  enabled_channels: string[];
+  targets: BroadcastPreviewTarget[];
+  total_games: number;
+}
+
+export interface ChannelDeliveryOutcome {
+  game_id: number;
+  channel_name: string;
+  status: string;
+  attempts_this_sweep: number;
+  total_attempts: number;
+  external_message_id: string | null;
+  error: string | null;
+}
+
+export interface BroadcastSweepReport {
+  started_at: string;
+  finished_at: string;
+  actor: string;
+  enabled_channels: string[];
+  games_considered: number;
+  enriched_count: number;
+  enrichment_error: string | null;
+  sent_count: number;
+  failed_count: number;
+  abandoned_count: number;
+  deferred_count: number;
+  skipped_count: number;
+  retried_abandoned_count: number;
+  outcomes: ChannelDeliveryOutcome[];
+}
+
+export interface BroadcastExecuteResponse {
+  dry_run: false;
+  override_flood_guard: boolean;
+  report: BroadcastSweepReport;
+}

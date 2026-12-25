@@ -5,6 +5,7 @@ import { fetchAdminBroadcasts, fetchAdminChannelsHealth, fetchAdminSummary } fro
 import { clearAdminToken } from "../lib/auth";
 import type { AdminSummaryResponse, BroadcastHistoryItem, ChannelHealth } from "../types/api";
 import { BroadcastLogTable } from "../components/BroadcastLogTable";
+import { BroadcastNowPanel } from "../components/BroadcastNowPanel";
 import { StatusPanel } from "../components/StatusPanel";
 
 interface DashboardState {
@@ -159,6 +160,7 @@ export function AdminDashboardPage() {
         ) : (
           <>
             <StatusPanel summary={state.summary} channels={state.channels} />
+            <BroadcastNowPanel onBroadcastComplete={() => setReloadTick((tick) => tick + 1)} />
             <BroadcastLogTable
               items={state.broadcasts}
               total={state.broadcastTotal}

@@ -2,7 +2,10 @@ import type {
   AdminChannelsHealthResponse,
   AdminLoginResponse,
   AdminSummaryResponse,
+  BroadcastDryRunResponse,
+  BroadcastExecuteResponse,
   BroadcastHistoryResponse,
+  BroadcastNowRequest,
   ChatRequest,
   ChatResponse,
   GameFacetsResponse,
@@ -245,4 +248,20 @@ export async function fetchAdminBroadcasts(
     throw new ApiError(await parseErrorDetail(response), response.status);
   }
   return (await response.json()) as BroadcastHistoryResponse;
+}
+
+export async function triggerAdminBroadcast(
+  payload: BroadcastNowRequest,
+  signal?: AbortSignal,
+): Promise<BroadcastDryRunResponse | BroadcastExecuteResponse> {
+  const response = await adminFetch("/api/admin/broadcast", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!response.ok) {
+    throw new ApiError(await parseErrorDetail(response), response.status);
+  }
+  return (await response.json()) as BroadcastDryRunResponse | BroadcastExecuteResponse;
 }
