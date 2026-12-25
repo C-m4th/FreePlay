@@ -148,9 +148,12 @@ export interface BroadcastHistoryResponse {
 
 export interface BroadcastNowRequest {
   dry_run: boolean;
+  confirm?: boolean;
   channel_names?: string[] | null;
   game_ids?: number[] | null;
   override_flood_guard?: boolean;
+  max_age_hours?: number | null;
+  limit?: number | null;
   retry_abandoned?: boolean;
 }
 
@@ -173,7 +176,18 @@ export interface BroadcastDryRunResponse {
   limit: number | null;
   enabled_channels: string[];
   targets: BroadcastPreviewTarget[];
+  games_by_channel?: Record<string, number[]>;
   total_games: number;
+  abandoned_retry_count?: number;
+}
+
+export interface ChannelSweepSummary {
+  channel_name: string;
+  sent: number;
+  failed: number;
+  abandoned: number;
+  deferred: number;
+  skipped: number;
 }
 
 export interface ChannelDeliveryOutcome {
@@ -207,4 +221,5 @@ export interface BroadcastExecuteResponse {
   dry_run: false;
   override_flood_guard: boolean;
   report: BroadcastSweepReport;
+  channel_summaries: ChannelSweepSummary[];
 }

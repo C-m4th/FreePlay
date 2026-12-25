@@ -4,12 +4,20 @@ import { triggerAdminBroadcast } from "../lib/api";
 import type { BroadcastDryRunResponse, BroadcastExecuteResponse } from "../types/api";
 
 interface BroadcastNowPanelProps {
+  demoMode?: boolean;
+  demoAllowLiveSend?: boolean;
   onBroadcastComplete: () => void;
 }
 
-export function BroadcastNowPanel({ onBroadcastComplete }: BroadcastNowPanelProps) {
+export function BroadcastNowPanel({
+  demoMode = false,
+  demoAllowLiveSend = false,
+  onBroadcastComplete,
+}: BroadcastNowPanelProps) {
   const [overrideFloodGuard, setOverrideFloodGuard] = useState(false);
   const [retryAbandoned, setRetryAbandoned] = useState(false);
+  const [maxAgeInput, setMaxAgeInput] = useState("");
+  const [limitInput, setLimitInput] = useState("25");
   const [running, setRunning] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -17,6 +25,7 @@ export function BroadcastNowPanel({ onBroadcastComplete }: BroadcastNowPanelProp
   const [result, setResult] = useState<BroadcastExecuteResponse | null>(null);
 
   const dialogTitleId = useId();
+  const demoBlocked = demoMode && !demoAllowLiveSend;
 
   useEffect(() => {
     if (!confirmOpen) {
@@ -32,6 +41,23 @@ export function BroadcastNowPanel({ onBroadcastComplete }: BroadcastNowPanelProp
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [confirmOpen]);
 
+  const buildOverrideParams = () => {
+    if (!overrideFloodGuard) {
+      return {};
+    }
+    const trimmedAge = maxAgeInput.trim();
+    const parsedAge = trimmedAge === "" ? null : Number.parseInt(trimmedAge, 10);
+    const trimmedLimit = limitInput.trim();
+    const parsedLimit = trimmedLimit === "" ? 25 : Number.parseInt(trimmedLimit, 10);
+    return {
+      max_age_hours:
+        parsedAge !== null && Number.isFinite(parsedAge)
+          ? Math.max(1, Math.min(720, parsedAge))
+          : null,
+      limit: Number.isFinite(parsedLimit) ? Math.max(1, Math.min(25, parsedLimit)) : 25,
+    };
+  };
+
   const handlePreview = async () => {
     if (running) {
       return;
@@ -44,6 +70,7 @@ export function BroadcastNowPanel({ onBroadcastComplete }: BroadcastNowPanelProp
         dry_run: true,
         override_flood_guard: overrideFloodGuard,
         retry_abandoned: retryAbandoned,
+        ...buildOverrideParams(),
       });
       if (response.dry_run) {
         setPreview(response);
@@ -65,8 +92,10 @@ export function BroadcastNowPanel({ onBroadcastComplete }: BroadcastNowPanelProp
     try {
       const response = await triggerAdminBroadcast({
         dry_run: false,
+        confirm: true,
         override_flood_guard: overrideFloodGuard,
         retry_abandoned: retryAbandoned,
+        ...buildOverrideParams(),
       });
       if (!response.dry_run) {
         setResult(response);
@@ -81,7 +110,11 @@ export function BroadcastNowPanel({ onBroadcastComplete }: BroadcastNowPanelProp
   };
 
   const canSend =
-    !running && preview !== null && preview.total_games > 0 && !preview.live_send_blocked;
+    !running &&
+    !demoBlocked &&
+    preview !== null &&
+    preview.total_games > 0 &&
+    !preview.live_send_blocked;
 
   return (
     <section
@@ -108,7 +141,7 @@ export function BroadcastNowPanel({ onBroadcastComplete }: BroadcastNowPanelProp
             ) : (
               <Eye className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            Preview Broadcast (Dry Run)
+            Preview (dry run)
           </button>
 
           <button
@@ -122,6 +155,19 @@ export function BroadcastNowPanel({ onBroadcastComplete }: BroadcastNowPanelProp
           </button>
         </div>
       </div>
+
+      {demoBlocked && (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs text-amber-200"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+          <span>
+            Live sending is disabled in DEMO_MODE — only the dry-run preview works unless
+            DEMO_ALLOW_LIVE_SEND=true and test channels are enabled.
+          </span>
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-6 text-xs text-slate-300">
         <label className="inline-flex items-center gap-2">
@@ -154,13 +200,48 @@ export function BroadcastNowPanel({ onBroadcastComplete }: BroadcastNowPanelProp
       </div>
 
       {overrideFloodGuard && (
-        <p className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
-          <span>
-            Overriding the flood guard lifts the 48h age window and per-sweep cap (DEMO_MODE stays
-            capped at 3 games/call). Every override is written to the audit log.
-          </span>
-        </p>
+        <div className="space-y-3 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-3 text-xs text-amber-200">
+          <p className="flex items-start gap-2">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+            <span>
+              Overriding the flood guard lets you adjust max age and cap (up to 25; DEMO_MODE stays
+              capped at 3 games/call). Every override is written to the audit log.
+            </span>
+          </p>
+          <div className="flex flex-wrap gap-4">
+            <label className="flex items-center gap-2">
+              <span className="text-amber-100">Max age (hours)</span>
+              <input
+                type="number"
+                min={1}
+                max={720}
+                placeholder="Any"
+                disabled={running}
+                value={maxAgeInput}
+                onChange={(event) => {
+                  setMaxAgeInput(event.target.value);
+                  setPreview(null);
+                }}
+                className="w-24 rounded-md border border-amber-500/40 bg-slate-950 px-2 py-1 text-xs text-white focus:border-amber-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+              />
+            </label>
+            <label className="flex items-center gap-2">
+              <span className="text-amber-100">Max games (1–25)</span>
+              <input
+                type="number"
+                min={1}
+                max={25}
+                disabled={running}
+                value={limitInput}
+                onChange={(event) => {
+                  setLimitInput(event.target.value);
+                  setPreview(null);
+                }}
+                className="w-20 rounded-md border border-amber-500/40 bg-slate-950 px-2 py-1 text-xs text-white focus:border-amber-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+              />
+            </label>
+          </div>
+        </div>
       )}
 
       {error && (
@@ -176,10 +257,15 @@ export function BroadcastNowPanel({ onBroadcastComplete }: BroadcastNowPanelProp
       {preview && (
         <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/70 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-white">
-              Dry-run preview: {preview.total_games}{" "}
-              {preview.total_games === 1 ? "offer" : "offers"} queued (nothing sent)
-            </span>
+            <div>
+              <h3 className="text-sm font-semibold text-white">Nothing has been sent yet</h3>
+              <p className="text-slate-400">
+                {preview.total_games} {preview.total_games === 1 ? "offer" : "offers"} queued
+                {preview.abandoned_retry_count
+                  ? ` (includes ${preview.abandoned_retry_count} abandoned retry candidate${preview.abandoned_retry_count === 1 ? "" : "s"})`
+                  : ""}
+              </p>
+            </div>
             <span className="text-slate-400">
               Flood guard: {preview.flood_guard_applied ? "Active" : "Overridden"}
               {preview.limit !== null ? ` · Cap: ${preview.limit}` : ""}
@@ -244,7 +330,7 @@ export function BroadcastNowPanel({ onBroadcastComplete }: BroadcastNowPanelProp
       {result && (
         <div
           role="status"
-          className="space-y-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-4 text-xs text-emerald-100"
+          className="space-y-3 rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-4 text-xs text-emerald-100"
         >
           <div className="flex items-center gap-2 font-semibold text-emerald-300">
             <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -255,6 +341,23 @@ export function BroadcastNowPanel({ onBroadcastComplete }: BroadcastNowPanelProp
             Failed: {result.report.failed_count} · Deferred: {result.report.deferred_count} ·
             Skipped: {result.report.skipped_count}
           </p>
+          {result.channel_summaries.length > 0 && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {result.channel_summaries.map((ch) => (
+                <div
+                  key={ch.channel_name}
+                  className="rounded-md border border-emerald-500/25 bg-slate-950/60 px-3 py-2"
+                >
+                  <p className="font-semibold text-white capitalize">{ch.channel_name}</p>
+                  <p className="text-slate-300">
+                    Sent: {ch.sent} · Failed: {ch.failed} · Skipped: {ch.skipped}
+                    {ch.deferred > 0 ? ` · Deferred: ${ch.deferred}` : ""}
+                    {ch.abandoned > 0 ? ` · Abandoned: ${ch.abandoned}` : ""}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -264,7 +367,7 @@ export function BroadcastNowPanel({ onBroadcastComplete }: BroadcastNowPanelProp
             role="dialog"
             aria-modal="true"
             aria-labelledby={dialogTitleId}
-            className="w-full max-w-md space-y-4 rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl"
+            className="w-full max-w-lg space-y-4 rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl"
           >
             <h3 id={dialogTitleId} className="text-base font-bold text-white">
               Confirm manual broadcast
@@ -274,6 +377,16 @@ export function BroadcastNowPanel({ onBroadcastComplete }: BroadcastNowPanelProp
               {preview.total_games === 1 ? "offer" : "offers"} to{" "}
               <strong className="capitalize">{preview.enabled_channels.join(", ")}</strong>?
             </p>
+            <ul className="max-h-52 space-y-1.5 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/80 p-3 text-xs text-slate-200">
+              {preview.targets.map((target) => (
+                <li key={target.game_id} className="flex items-start justify-between gap-3">
+                  <span className="font-medium text-white">{target.title}</span>
+                  <span className="shrink-0 capitalize text-emerald-300">
+                    {target.channels.join(", ")}
+                  </span>
+                </li>
+              ))}
+            </ul>
             {overrideFloodGuard && (
               <p className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs text-amber-200">
                 Flood guard override is enabled and will be recorded in the audit log.

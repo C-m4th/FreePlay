@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ADMIN_TOKEN_KEY } from "../../lib/auth";
@@ -21,7 +21,7 @@ describe("BroadcastNowPanel", () => {
     window.sessionStorage.clear();
   });
 
-  it("previews dry-run targets and disables live send when DEMO_MODE blocks sends", async () => {
+  it("shows disabled-live-send notice upfront and renders Nothing has been sent yet preview in DEMO_MODE", async () => {
     const user = userEvent.setup();
     vi.stubGlobal(
       "fetch",
@@ -36,7 +36,9 @@ describe("BroadcastNowPanel", () => {
           max_age_hours: 48,
           limit: 3,
           enabled_channels: [],
+          games_by_channel: { telegram: [1, 2], discord: [1, 2] },
           total_games: 2,
+          abandoned_retry_count: 0,
           targets: [
             {
               game_id: 1,
@@ -57,20 +59,23 @@ describe("BroadcastNowPanel", () => {
       ),
     );
 
-    render(<BroadcastNowPanel onBroadcastComplete={vi.fn()} />);
+    render(<BroadcastNowPanel demoMode demoAllowLiveSend={false} onBroadcastComplete={vi.fn()} />);
+    expect(screen.getByText(/only the dry-run preview works/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send Broadcast Now" })).toBeDisabled();
 
-    await user.click(screen.getByRole("button", { name: "Preview Broadcast (Dry Run)" }));
-    expect(await screen.findByText(/Dry-run preview: 2 offers queued/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Preview (dry run)" }));
+    expect(
+      await screen.findByRole("heading", { name: "Nothing has been sent yet" }),
+    ).toBeInTheDocument();
     expect(screen.getByText("Starward Drift (Steam) Giveaway")).toBeInTheDocument();
-    expect(screen.getByText(/Live sends are disabled in DEMO_MODE/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send Broadcast Now" })).toBeDisabled();
   });
 
-  it("requires confirmation dialog before sending live broadcast, shows result, and triggers refresh", async () => {
+  it("lists exact games in confirm dialog, disables buttons while running, sends confirm=true, and shows per-channel summary", async () => {
     const user = userEvent.setup();
     const onComplete = vi.fn();
     let callCount = 0;
+    const deferred: { resolve: ((res: Response) => void) | null } = { resolve: null };
 
     const fetchMock = vi.fn<typeof fetch>(async () => {
       callCount += 1;
@@ -83,9 +88,11 @@ describe("BroadcastNowPanel", () => {
           blocked_reason: null,
           flood_guard_applied: false,
           max_age_hours: null,
-          limit: null,
+          limit: 10,
           enabled_channels: ["telegram", "discord"],
+          games_by_channel: { telegram: [10], discord: [10] },
           total_games: 1,
+          abandoned_retry_count: 0,
           targets: [
             {
               game_id: 10,
@@ -97,25 +104,8 @@ describe("BroadcastNowPanel", () => {
           ],
         });
       }
-      return jsonResponse({
-        dry_run: false,
-        override_flood_guard: true,
-        report: {
-          started_at: "2026-12-25T10:00:00Z",
-          finished_at: "2026-12-25T10:00:02Z",
-          actor: "admin",
-          enabled_channels: ["telegram", "discord"],
-          games_considered: 1,
-          enriched_count: 0,
-          enrichment_error: null,
-          sent_count: 2,
-          failed_count: 0,
-          abandoned_count: 0,
-          deferred_count: 0,
-          skipped_count: 0,
-          retried_abandoned_count: 0,
-          outcomes: [],
-        },
+      return new Promise<Response>((resolve) => {
+        deferred.resolve = resolve;
       });
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -123,34 +113,74 @@ describe("BroadcastNowPanel", () => {
     render(<BroadcastNowPanel onBroadcastComplete={onComplete} />);
     await user.click(screen.getByLabelText(/Override flood guard/i));
     expect(screen.getByText(/written to the audit log/i)).toBeInTheDocument();
+    const limitInput = screen.getByLabelText(/Max games/i);
+    await user.clear(limitInput);
+    await user.type(limitInput, "10");
 
-    await user.click(screen.getByRole("button", { name: "Preview Broadcast (Dry Run)" }));
+    await user.click(screen.getByRole("button", { name: "Preview (dry run)" }));
     const sendBtn = await screen.findByRole("button", { name: "Send Broadcast Now" });
     expect(sendBtn).not.toBeDisabled();
 
-    // Opens confirmation dialog; Escape closes without calling dry_run=false.
     await user.click(sendBtn);
-    expect(screen.getByRole("dialog", { name: "Confirm manual broadcast" })).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: "Confirm manual broadcast" });
+    const list = within(dialog).getByRole("list");
+    expect(within(list).getByText("Crimson Beacon Steam Key Giveaway")).toBeInTheDocument();
+    expect(within(list).getByText("telegram, discord")).toBeInTheDocument();
     await user.keyboard("{Escape}");
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // Confirm & Send dispatches dry_run=false and triggers dashboard refresh.
     await user.click(sendBtn);
     await user.click(screen.getByRole("button", { name: "Confirm & Send" }));
 
+    // While live request is in flight, buttons remain disabled.
+    expect(screen.getByRole("button", { name: "Preview (dry run)" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Send Broadcast Now" })).toBeDisabled();
+
+    deferred.resolve?.(
+      jsonResponse({
+        dry_run: false,
+        override_flood_guard: true,
+        report: {
+          started_at: "2026-12-25T10:00:00Z",
+          finished_at: "2026-12-25T10:00:02Z",
+          actor: "admin:admin",
+          enabled_channels: ["telegram", "discord"],
+          games_considered: 1,
+          enriched_count: 0,
+          enrichment_error: null,
+          sent_count: 1,
+          failed_count: 1,
+          abandoned_count: 0,
+          deferred_count: 0,
+          skipped_count: 0,
+          retried_abandoned_count: 0,
+          outcomes: [],
+        },
+        channel_summaries: [
+          { channel_name: "telegram", sent: 1, failed: 0, abandoned: 0, deferred: 0, skipped: 0 },
+          { channel_name: "discord", sent: 0, failed: 1, abandoned: 0, deferred: 0, skipped: 0 },
+        ],
+      }),
+    );
+
     expect(await screen.findByText("Broadcast completed")).toBeInTheDocument();
-    expect(screen.getByText(/Sent: 2/i)).toBeInTheDocument();
+    expect(screen.getByText(/Sent: 1 · Failed: 0 · Skipped: 0/i)).toBeInTheDocument();
+    expect(screen.getByText(/Sent: 0 · Failed: 1 · Skipped: 0/i)).toBeInTheDocument();
     expect(onComplete).toHaveBeenCalledTimes(1);
 
     const secondBody = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)) as {
       dry_run: boolean;
+      confirm: boolean;
       override_flood_guard: boolean;
+      limit: number;
     };
     expect(secondBody.dry_run).toBe(false);
+    expect(secondBody.confirm).toBe(true);
     expect(secondBody.override_flood_guard).toBe(true);
+    expect(secondBody.limit).toBe(10);
   });
 
-  it("displays HTTP 409 error notice cleanly if live send is rejected", async () => {
+  it("displays HTTP 409 error notice cleanly on concurrent or demo conflict", async () => {
     const user = userEvent.setup();
     let callCount = 0;
     vi.stubGlobal(
@@ -160,13 +190,13 @@ describe("BroadcastNowPanel", () => {
         if (callCount === 1) {
           return jsonResponse({
             dry_run: true,
-            demo_mode: true,
-            demo_allow_live_send: true,
+            demo_mode: false,
+            demo_allow_live_send: false,
             live_send_blocked: false,
             blocked_reason: null,
             flood_guard_applied: true,
             max_age_hours: 48,
-            limit: 3,
+            limit: 5,
             enabled_channels: ["telegram"],
             total_games: 1,
             targets: [
@@ -180,18 +210,21 @@ describe("BroadcastNowPanel", () => {
             ],
           });
         }
-        return jsonResponse({ detail: "Live broadcasts are disabled in DEMO_MODE." }, 409);
+        return jsonResponse(
+          { detail: "A live broadcast is already in progress. Please wait for it to finish." },
+          409,
+        );
       }),
     );
 
     render(<BroadcastNowPanel onBroadcastComplete={vi.fn()} />);
-    await user.click(screen.getByRole("button", { name: "Preview Broadcast (Dry Run)" }));
+    await user.click(screen.getByRole("button", { name: "Preview (dry run)" }));
     await user.click(await screen.findByRole("button", { name: "Send Broadcast Now" }));
     await user.click(screen.getByRole("button", { name: "Confirm & Send" }));
 
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent(
-        "Live broadcasts are disabled in DEMO_MODE.",
+        "A live broadcast is already in progress. Please wait for it to finish.",
       );
     });
   });

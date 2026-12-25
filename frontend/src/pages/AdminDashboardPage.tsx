@@ -166,7 +166,11 @@ export function AdminDashboardPage() {
         ) : (
           <>
             <StatusPanel summary={state.summary} channels={state.channels} />
-            <BroadcastNowPanel onBroadcastComplete={() => setReloadTick((tick) => tick + 1)} />
+            <BroadcastNowPanel
+              demoMode={state.summary?.demo_mode ?? false}
+              demoAllowLiveSend={state.summary?.demo_allow_live_send ?? false}
+              onBroadcastComplete={() => setReloadTick((tick) => tick + 1)}
+            />
             <BroadcastLogTable
               items={state.broadcasts}
               total={state.broadcastTotal}
