@@ -82,3 +82,55 @@ export interface ChatResponse {
   disclaimer: string;
   claim_urls?: string[];
 }
+
+export interface AdminLoginResponse {
+  access_token: string;
+  token_type: string;
+  expires_in_minutes: number;
+}
+
+export type ChannelHealthStatus = "disabled" | "ok" | "degraded";
+
+export interface ChannelHealth {
+  name: string;
+  enabled: boolean;
+  status: ChannelHealthStatus;
+  connected: boolean;
+  mode: string;
+  consecutive_failures: number;
+  last_error: string | null;
+}
+
+export interface AdminChannelsHealthResponse {
+  checked_at: string;
+  channels: ChannelHealth[];
+}
+
+export interface AdminSummaryResponse {
+  demo_mode: boolean;
+  demo_allow_live_send: boolean;
+  database_ok: boolean;
+  ai_configured: boolean;
+  active_games_count: number;
+  pending_broadcast_count: number;
+  enabled_channels: string[];
+  last_checked_at: string | null;
+  last_checked_display: string | null;
+}
+
+export interface BroadcastHistoryItem {
+  id: number;
+  game_id: number;
+  game_title: string;
+  store_display: string;
+  channel_name: string;
+  status: string;
+  attempts: number;
+  error_message: string | null;
+  sent_at: string;
+}
+
+export interface BroadcastHistoryResponse {
+  items: BroadcastHistoryItem[];
+  total: number;
+}

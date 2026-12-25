@@ -1,4 +1,8 @@
 import type {
+  AdminChannelsHealthResponse,
+  AdminLoginResponse,
+  AdminSummaryResponse,
+  BroadcastHistoryResponse,
   ChatRequest,
   ChatResponse,
   GameFacetsResponse,
@@ -6,6 +10,7 @@ import type {
   PortalConfig,
   SortOption,
 } from "../types/api";
+import { clearAdminToken, getAdminToken, notifyAuthExpired } from "./auth";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -152,4 +157,92 @@ export async function sendChatMessage(
     throw new ApiError(await parseErrorDetail(response), response.status, retryAfter);
   }
   return (await response.json()) as ChatResponse;
+}
+
+export async function adminLogin(
+  username: string,
+  password: string,
+  signal?: AbortSignal,
+): Promise<AdminLoginResponse> {
+  // Intentionally bypasses adminFetch so invalid-password 401 stays inline.
+  const response = await fetch("/api/admin/login", {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ username, password }),
+    signal,
+  });
+  if (!response.ok) {
+    const retryAfter =
+      response.status === 429 ? parseRetryAfter(response.headers.get("Retry-After")) : undefined;
+    throw new ApiError(await parseErrorDetail(response), response.status, retryAfter);
+  }
+  return (await response.json()) as AdminLoginResponse;
+}
+
+export async function adminFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const token = getAdminToken();
+  const headers = new Headers(init.headers);
+  if (!headers.has("Accept")) {
+    headers.set("Accept", "application/json");
+  }
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  const response = await fetch(url, { ...init, headers });
+  if (response.status === 401) {
+    clearAdminToken();
+    notifyAuthExpired();
+    throw new ApiError("Your admin session has expired. Please sign in again.", 401);
+  }
+  return response;
+}
+
+export async function fetchAdminSummary(signal?: AbortSignal): Promise<AdminSummaryResponse> {
+  const response = await adminFetch("/api/admin/summary", { method: "GET", signal });
+  if (!response.ok) {
+    throw new ApiError(await parseErrorDetail(response), response.status);
+  }
+  return (await response.json()) as AdminSummaryResponse;
+}
+
+export async function fetchAdminChannelsHealth(
+  signal?: AbortSignal,
+): Promise<AdminChannelsHealthResponse> {
+  const response = await adminFetch("/api/admin/channels/health", { method: "GET", signal });
+  if (!response.ok) {
+    throw new ApiError(await parseErrorDetail(response), response.status);
+  }
+  return (await response.json()) as AdminChannelsHealthResponse;
+}
+
+export interface BroadcastHistoryParams {
+  limit?: number;
+  channel?: string | null;
+  status?: string | null;
+}
+
+export async function fetchAdminBroadcasts(
+  params: BroadcastHistoryParams = {},
+  signal?: AbortSignal,
+): Promise<BroadcastHistoryResponse> {
+  const search = new URLSearchParams();
+  if (typeof params.limit === "number") {
+    search.set("limit", String(params.limit));
+  }
+  if (params.channel && params.channel.trim()) {
+    search.set("channel", params.channel.trim());
+  }
+  if (params.status && params.status.trim()) {
+    search.set("status", params.status.trim());
+  }
+  const query = search.toString();
+  const url = query ? `/api/admin/broadcasts?${query}` : "/api/admin/broadcasts";
+  const response = await adminFetch(url, { method: "GET", signal });
+  if (!response.ok) {
+    throw new ApiError(await parseErrorDetail(response), response.status);
+  }
+  return (await response.json()) as BroadcastHistoryResponse;
 }
