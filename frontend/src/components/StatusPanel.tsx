@@ -2,6 +2,7 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  Clock,
   Database,
   MinusCircle,
   Radio,
@@ -12,6 +13,20 @@ import type { AdminSummaryResponse, ChannelHealth } from "../types/api";
 interface StatusPanelProps {
   summary: AdminSummaryResponse | null;
   channels: ChannelHealth[];
+}
+
+function formatLocalTimestamp(iso: string | null | undefined): string {
+  if (!iso) {
+    return "Never";
+  }
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) {
+    return iso;
+  }
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(parsed);
 }
 
 function channelBadge(status: ChannelHealth["status"]) {
@@ -37,9 +52,13 @@ function channelBadge(status: ChannelHealth["status"]) {
 }
 
 export function StatusPanel({ summary, channels }: StatusPanelProps) {
+  const sentTotal = summary?.broadcast_totals.sent ?? 0;
+  const failedTotal = summary?.broadcast_totals.failed ?? 0;
+  const abandonedTotal = summary?.broadcast_totals.abandoned ?? 0;
+
   return (
     <section aria-label="System and channel health" className="space-y-4">
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
         <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4">
           <div className="flex items-center gap-2 text-xs font-medium text-slate-400">
             <Database className="h-4 w-4 text-emerald-400" aria-hidden="true" />
@@ -62,6 +81,16 @@ export function StatusPanel({ summary, channels }: StatusPanelProps) {
 
         <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4">
           <div className="flex items-center gap-2 text-xs font-medium text-slate-400">
+            <Clock className="h-4 w-4 text-violet-400" aria-hidden="true" />
+            <span>Scheduler</span>
+          </div>
+          <p className="mt-2 text-lg font-bold text-white">
+            {summary?.scheduler_enabled ? "On" : "Off"}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4">
+          <div className="flex items-center gap-2 text-xs font-medium text-slate-400">
             <Activity className="h-4 w-4 text-emerald-400" aria-hidden="true" />
             <span>Active offers</span>
           </div>
@@ -71,11 +100,69 @@ export function StatusPanel({ summary, channels }: StatusPanelProps) {
         <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4">
           <div className="flex items-center gap-2 text-xs font-medium text-slate-400">
             <Radio className="h-4 w-4 text-amber-400" aria-hidden="true" />
-            <span>Pending broadcasts</span>
+            <span>Pending queue</span>
           </div>
           <p className="mt-2 text-lg font-bold text-white">
             {summary?.pending_broadcast_count ?? 0}
           </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4">
+          <p className="text-xs font-medium text-slate-400">Broadcast totals</p>
+          <p className="mt-2 text-xs font-semibold text-slate-200">
+            <span className="text-emerald-300">Sent: {sentTotal}</span>
+            <span className="text-slate-500"> · </span>
+            <span className="text-amber-300">Failed: {failedTotal}</span>
+            <span className="text-slate-500"> · </span>
+            <span className="text-rose-300">Abandoned: {abandonedTotal}</span>
+          </p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div className="rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-3 text-xs">
+          <span className="text-slate-400">Last ingestion: </span>
+          {summary?.last_ingestion_at ? (
+            <time
+              dateTime={summary.last_ingestion_at}
+              title={summary.last_ingestion_display ?? summary.last_ingestion_at}
+              className="font-medium text-slate-100"
+            >
+              {formatLocalTimestamp(summary.last_ingestion_at)}
+            </time>
+          ) : (
+            <span className="font-medium text-slate-300">Never</span>
+          )}
+        </div>
+
+        <div className="rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-3 text-xs">
+          <span className="text-slate-400">Last enrichment: </span>
+          {summary?.last_enrichment_at ? (
+            <time
+              dateTime={summary.last_enrichment_at}
+              title={summary.last_enrichment_display ?? summary.last_enrichment_at}
+              className="font-medium text-slate-100"
+            >
+              {formatLocalTimestamp(summary.last_enrichment_at)}
+            </time>
+          ) : (
+            <span className="font-medium text-slate-300">Never</span>
+          )}
+        </div>
+
+        <div className="rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-3 text-xs">
+          <span className="text-slate-400">Last broadcast: </span>
+          {summary?.last_broadcast_at ? (
+            <time
+              dateTime={summary.last_broadcast_at}
+              title={summary.last_broadcast_display ?? summary.last_broadcast_at}
+              className="font-medium text-slate-100"
+            >
+              {formatLocalTimestamp(summary.last_broadcast_at)}
+            </time>
+          ) : (
+            <span className="font-medium text-slate-300">Never</span>
+          )}
         </div>
       </div>
 

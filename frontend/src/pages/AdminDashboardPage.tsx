@@ -3,10 +3,13 @@ import { Link, useNavigate } from "react-router-dom";
 import { AlertCircle, ArrowLeft, LogOut, RefreshCw, Shield } from "lucide-react";
 import { fetchAdminBroadcasts, fetchAdminChannelsHealth, fetchAdminSummary } from "../lib/api";
 import { clearAdminToken } from "../lib/auth";
+import { useNoIndex } from "../lib/useNoIndex";
 import type { AdminSummaryResponse, BroadcastHistoryItem, ChannelHealth } from "../types/api";
 import { BroadcastLogTable } from "../components/BroadcastLogTable";
 import { BroadcastNowPanel } from "../components/BroadcastNowPanel";
 import { StatusPanel } from "../components/StatusPanel";
+
+const PAGE_SIZE = 25;
 
 interface DashboardState {
   key: string;
@@ -18,9 +21,11 @@ interface DashboardState {
 }
 
 export function AdminDashboardPage() {
+  useNoIndex();
   const navigate = useNavigate();
   const [channelFilter, setChannelFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [offset, setOffset] = useState(0);
   const [reloadTick, setReloadTick] = useState(0);
 
   const [state, setState] = useState<DashboardState>({
@@ -32,7 +37,7 @@ export function AdminDashboardPage() {
     error: null,
   });
 
-  const currentKey = `${channelFilter}|${statusFilter}|${reloadTick}`;
+  const currentKey = `${channelFilter}|${statusFilter}|${offset}|${reloadTick}`;
   const loading = state.key !== currentKey;
 
   useEffect(() => {
@@ -42,7 +47,8 @@ export function AdminDashboardPage() {
       fetchAdminChannelsHealth(controller.signal),
       fetchAdminBroadcasts(
         {
-          limit: 50,
+          limit: PAGE_SIZE,
+          offset,
           channel: channelFilter || null,
           status: statusFilter || null,
         },
@@ -71,7 +77,7 @@ export function AdminDashboardPage() {
         }));
       });
     return () => controller.abort();
-  }, [currentKey, channelFilter, statusFilter]);
+  }, [currentKey, channelFilter, statusFilter, offset]);
 
   const handleSignOut = () => {
     clearAdminToken();
@@ -164,10 +170,19 @@ export function AdminDashboardPage() {
             <BroadcastLogTable
               items={state.broadcasts}
               total={state.broadcastTotal}
+              limit={PAGE_SIZE}
+              offset={offset}
               channelFilter={channelFilter}
               statusFilter={statusFilter}
-              onChannelFilterChange={setChannelFilter}
-              onStatusFilterChange={setStatusFilter}
+              onChannelFilterChange={(nextChannel) => {
+                setChannelFilter(nextChannel);
+                setOffset(0);
+              }}
+              onStatusFilterChange={(nextStatus) => {
+                setStatusFilter(nextStatus);
+                setOffset(0);
+              }}
+              onPageChange={setOffset}
             />
           </>
         )}

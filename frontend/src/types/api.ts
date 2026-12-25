@@ -111,11 +111,19 @@ export interface AdminSummaryResponse {
   demo_allow_live_send: boolean;
   database_ok: boolean;
   ai_configured: boolean;
+  scheduler_enabled: boolean;
   active_games_count: number;
   pending_broadcast_count: number;
   enabled_channels: string[];
   last_checked_at: string | null;
   last_checked_display: string | null;
+  last_ingestion_at: string | null;
+  last_ingestion_display: string | null;
+  last_enrichment_at: string | null;
+  last_enrichment_display: string | null;
+  last_broadcast_at: string | null;
+  last_broadcast_display: string | null;
+  broadcast_totals: Record<string, number>;
 }
 
 export interface BroadcastHistoryItem {
@@ -128,11 +136,14 @@ export interface BroadcastHistoryItem {
   attempts: number;
   error_message: string | null;
   sent_at: string;
+  sent_at_display: string;
 }
 
 export interface BroadcastHistoryResponse {
   items: BroadcastHistoryItem[];
   total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface BroadcastNowRequest {

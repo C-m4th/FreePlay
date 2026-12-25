@@ -3,8 +3,10 @@ import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { AlertCircle, ArrowLeft, Shield } from "lucide-react";
 import { ApiError, adminLogin } from "../lib/api";
 import { getAdminToken, setAdminToken } from "../lib/auth";
+import { useNoIndex } from "../lib/useNoIndex";
 
 export function AdminLoginPage() {
+  useNoIndex();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const expired = searchParams.get("expired") === "1";
@@ -60,7 +62,7 @@ export function AdminLoginPage() {
             className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs text-amber-200"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
-            <span>Your session expired. Please sign in again to continue.</span>
+            <span>Session expired — please sign in again to continue.</span>
           </div>
         )}
 

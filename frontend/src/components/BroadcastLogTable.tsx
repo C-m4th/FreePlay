@@ -3,10 +3,13 @@ import type { BroadcastHistoryItem } from "../types/api";
 interface BroadcastLogTableProps {
   items: BroadcastHistoryItem[];
   total: number;
+  limit: number;
+  offset: number;
   channelFilter: string;
   statusFilter: string;
   onChannelFilterChange: (channel: string) => void;
   onStatusFilterChange: (status: string) => void;
+  onPageChange: (nextOffset: number) => void;
 }
 
 function formatLocalDateTime(iso: string): string {
@@ -33,18 +36,26 @@ function statusClasses(status: string): string {
 export function BroadcastLogTable({
   items,
   total,
+  limit,
+  offset,
   channelFilter,
   statusFilter,
   onChannelFilterChange,
   onStatusFilterChange,
+  onPageChange,
 }: BroadcastLogTableProps) {
+  const rangeStart = total === 0 || items.length === 0 ? 0 : offset + 1;
+  const rangeEnd = total === 0 || items.length === 0 ? 0 : offset + items.length;
+  const hasPrev = offset > 0;
+  const hasNext = offset + limit < total;
+
   return (
     <section aria-label="Broadcast delivery history" className="space-y-3">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="text-base font-semibold text-white">Broadcast history</h2>
           <p className="text-xs text-slate-400">
-            Showing {items.length} of {total} delivery {total === 1 ? "record" : "records"}
+            Showing {rangeStart}–{rangeEnd} of {total} delivery {total === 1 ? "record" : "records"}
           </p>
         </div>
 
@@ -131,7 +142,7 @@ export function BroadcastLogTable({
                   </td>
                   <td className="whitespace-nowrap px-4 py-3">{row.attempts}</td>
                   <td className="whitespace-nowrap px-4 py-3 text-slate-300">
-                    <time dateTime={row.sent_at} title={row.sent_at}>
+                    <time dateTime={row.sent_at} title={row.sent_at_display || row.sent_at}>
                       {formatLocalDateTime(row.sent_at)}
                     </time>
                   </td>
@@ -144,6 +155,27 @@ export function BroadcastLogTable({
           </table>
         )}
       </div>
+
+      {total > limit && (
+        <div className="flex items-center justify-end gap-2 text-xs">
+          <button
+            type="button"
+            disabled={!hasPrev}
+            onClick={() => onPageChange(Math.max(0, offset - limit))}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-medium text-slate-200 hover:border-emerald-500/60 hover:text-white disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+          >
+            Previous
+          </button>
+          <button
+            type="button"
+            disabled={!hasNext}
+            onClick={() => onPageChange(offset + limit)}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-medium text-slate-200 hover:border-emerald-500/60 hover:text-white disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+          >
+            Next
+          </button>
+        </div>
+      )}
     </section>
   );
 }

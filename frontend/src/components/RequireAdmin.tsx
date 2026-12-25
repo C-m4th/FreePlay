@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Navigate } from "react-router-dom";
 import { AUTH_EXPIRED_EVENT, getAdminToken } from "../lib/auth";
 
-export function AdminGuard({ children }: { children: ReactNode }) {
+export function RequireAdmin({ children }: { children: ReactNode }) {
   const [authState, setAuthState] = useState<"ok" | "missing" | "expired">(() =>
     getAdminToken() ? "ok" : "missing",
   );

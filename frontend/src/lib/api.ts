@@ -223,6 +223,7 @@ export async function fetchAdminChannelsHealth(
 
 export interface BroadcastHistoryParams {
   limit?: number;
+  offset?: number;
   channel?: string | null;
   status?: string | null;
 }
@@ -234,6 +235,9 @@ export async function fetchAdminBroadcasts(
   const search = new URLSearchParams();
   if (typeof params.limit === "number") {
     search.set("limit", String(params.limit));
+  }
+  if (typeof params.offset === "number") {
+    search.set("offset", String(params.offset));
   }
   if (params.channel && params.channel.trim()) {
     search.set("channel", params.channel.trim());
