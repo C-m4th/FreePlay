@@ -24,24 +24,25 @@ frontend/
     lib/
       api.ts                        # Relative /api fetch helpers + adminFetch (central 401 logout)
       auth.ts                       # sessionStorage JWT token helper + AUTH_EXPIRED_EVENT
+      useNoIndex.ts                 # Injects <meta name="robots" content="noindex"> on admin pages
       text.ts                       # Disclaimer stripper & exact claim_urls-only linkifier
       urls.ts                       # Strict https:// link & safe image source validators
     pages/
       HomePage.tsx                  # Public directory, facet counts, guided empty states, 120s refresh
-      AdminLoginPage.tsx            # Operator login form (Argon2id + JWT, 429 & expired notice)
-      AdminDashboardPage.tsx        # Protected dashboard shell (DEMO banner, refresh, sign out)
+      AdminLoginPage.tsx            # Operator login form (Argon2id + JWT, 429 & Session expired notice)
+      AdminDashboardPage.tsx        # Protected dashboard shell (DEMO banner, refresh, sign out, noindex)
       __tests__/HomePage.test.tsx   # RTL integration tests (mocked fetch + fake timers)
-      __tests__/AdminAuth.test.tsx  # Login, sessionStorage guard, and 401 ?expired=1 tests
+      __tests__/AdminAuth.test.tsx  # Login, RequireAdmin guard, noindex, pagination, fake-timer 401
     components/
       GameCard.tsx                  # Card UI, 4-line clamp toggle, image fallback, Ask button
       ChatWidget.tsx                # Accessible floating Q&A dialog (70vh/bottom-sheet, Clear chat)
       CountdownTimer.tsx            # Adaptive Date.now() diff timer + local/UTC <time>
       HowWeSortPopover.tsx          # Accessible popover explaining default ranking order
       Footer.tsx                    # Mandatory GamerPower link, channel links, subtle Admin link
-      AdminGuard.tsx                # Atomic 3-state route guard (ok | missing | expired)
-      StatusPanel.tsx               # Safe summary cards (DB/AI/counts) + per-channel health cards
-      BroadcastLogTable.tsx         # Filterable delivery history table (channel, status, UTC tooltip)
-      BroadcastNowPanel.tsx         # Dry-run preview, override/retry flags, confirm dialog, result
+      RequireAdmin.tsx              # Atomic 3-state route guard (ok | missing | expired)
+      StatusPanel.tsx               # Safe summary cards (DB/AI/scheduler/totals/times) + channel health
+      BroadcastLogTable.tsx         # Paginated, filterable delivery history (local time + UTC tooltip)
+      BroadcastNowPanel.tsx         # "Nothing has been sent yet" preview, confirm list, per-channel result
       __tests__/CountdownTimer.test.tsx
       __tests__/GameCard.test.tsx
       __tests__/ChatWidget.test.tsx
@@ -61,8 +62,8 @@ frontend/
 6. Opening **Ask FreePlay** (floating button or per-card **Ask about this game** button) calls `POST /api/chat`, runs pre-AI parity shortcuts (greetings, feedback, vague/category/store queries, and slash commands like `/latest`, `/steam`, `/latest epic` with 0 Gemini calls), renders plain text only (linkifying strictly exact URLs returned in `claim_urls` as `"Claim link"` anchors), never prints `"None"` for missing end dates (`"Limited time (check store page)"`), shows a neutral `"Assistant"` badge for greetings vs `"Guardrail"` for refusals, includes `"Clear chat"`, auto-scrolls to the newest answer, uses a `70vh` bottom-right desktop panel and full-width mobile bottom sheet, handles `429` (`Retry-After`) countdowns and store-data fallback badges cleanly, includes a one-time non-error note explaining that feeds lack CPU/GPU/RAM specs, and restores focus to the trigger button on close or `Escape`.
 7. When `frontend/dist` is built and `SERVE_FRONTEND=true`, FastAPI serves static assets from `/assets` and uses a `404` exception handler (only for `GET`/`HEAD` requests outside `/api`, `/health`, `/docs`, `/redoc`, `/openapi.json`, `/.well-known`, and `/assets`). Existing static files inside `dist` (such as `/favicon.svg` and `/demo-images/*.svg`) are served directly; `index.html` is served **only** when `Accept` includes `text/html` and the path has no file extension, so API routes are never shadowed and probes like `/.well-known/appspecific/com.chrome.devtools.json` return plain `404`.
 8. The public header hides Admin access from study participants; a subtle **Admin** link lives in the footer (`/admin`).
-9. **Admin Authentication & Dashboard (Slice 4):** `AdminLoginPage` calls `POST /api/admin/login` directly (bypassing `adminFetch` so wrong-password `401` errors stay inline rather than triggering global logout), stores the returned Bearer JWT in `sessionStorage` (`freeplay_admin_token`), and redirects to `/admin`. `AdminGuard` monitors `AUTH_EXPIRED_EVENT` with an atomic 3-state transition (`"ok" | "missing" | "expired"`) so any `401` from protected `adminFetch` calls clears storage and redirects cleanly to `/admin/login?expired=1`. `AdminDashboardPage` loads `GET /api/admin/summary` (counts and booleans only — never config values or secrets), `GET /api/admin/channels/health`, and filterable `GET /api/admin/broadcasts` into `StatusPanel` and `BroadcastLogTable`.
-10. **Manual Broadcast Now (Slice 5):** `BroadcastNowPanel` defaults to a side-effect-free `POST /api/admin/broadcast` with `dry_run: true`, showing exact queued games, derived store labels, category labels, and target channels (or the `DEMO_MODE` block notice). **Send Broadcast Now** stays disabled until a non-empty unblocked preview exists and no request is running, opens an accessible confirmation dialog (`Escape` closes), supports audited `override_flood_guard` and `retry_abandoned` flags, triggers dashboard refresh after completion, and renders returned `BroadcastSweepReport` counts.
+9. **Admin Authentication & Dashboard (Slice 4):** `AdminLoginPage` and `AdminDashboardPage` inject `<meta name="robots" content="noindex">` via `useNoIndex()` (removed cleanly on unmount). `AdminLoginPage` calls `POST /api/admin/login` directly (bypassing `adminFetch` so wrong-password `401` errors stay inline), stores the Bearer JWT in `sessionStorage` (`freeplay_admin_token`), and redirects to `/admin`. `RequireAdmin` listens for `AUTH_EXPIRED_EVENT` with an atomic 3-state transition (`"ok" | "missing" | "expired"`) so any `401` from protected `adminFetch` calls clears storage and redirects to `/admin/login?expired=1` with a `"Session expired"` notice. `AdminDashboardPage` loads `GET /api/admin/summary` (DB/AI/scheduler booleans, counts, `broadcast_totals`, and last ingestion/enrichment/broadcast timestamps — never config values, tokens, usernames, or IDs), `GET /api/admin/channels/health` (unchanged), and paginated `GET /api/admin/broadcasts` (`limit=25`, max `50`, `offset`, channel/status filters, local time with readable UTC tooltip).
+10. **Manual Broadcast Now (Slice 5):** `BroadcastNowPanel` shows an upfront notice in `DEMO_MODE` without `DEMO_ALLOW_LIVE_SEND` that live sending is disabled and only the preview works. **Preview (dry run)** calls `POST /api/admin/broadcast` with `dry_run: true` (read-only `preview_broadcast(...)`, `0` sends, `0` DB writes, `0` Gemini calls) and displays a table titled **"Nothing has been sent yet"**. **Send Broadcast Now** stays disabled until a non-empty unblocked preview exists and no request is running, opens an accessible confirmation dialog (`Escape` closes) listing the **exact games and target channels**, sends `dry_run: false` and `confirm: true` (with optional audited `override_flood_guard`, `max_age_hours`, `limit <= 25`, and `retry_abandoned`), disables buttons while running, refreshes health and history automatically on completion, and displays both sweep totals and per-channel `sent/failed/skipped` breakdowns.
 
 ## Offline Demo Mode (`DEMO_MODE=true`)
 
@@ -94,12 +95,12 @@ Parity between `GameRead` and both `format_telegram_latest` and `format_discord_
   - `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`.
 - **Safe Links & Images:** Backend validates `claim_url` (`https://` only, else `null`), `image_url` (`https://` or safe root-relative path), and `DISCORD_INVITE_URL` (`https://discord.gg/...` or `https://discord.com/invite/...`). Frontend re-validates via `src/lib/urls.ts`, adds `target="_blank" rel="noopener noreferrer"` on every external link, sets `loading="lazy"`, `decoding="async"`, fixed `aspect-[16/9]`, and `referrerPolicy="no-referrer"` on every `<img>`, and falls back to an inline SVG placeholder on missing/broken images. Long card summaries (`> 200` chars) clamp to 4 lines with an accessible `"Read more"` / `"Show less"` toggle keeping `summary_label` visible.
 - **Startup JWT Guard:** Outside `DEMO_MODE=true`, FastAPI refuses to boot if `JWT_SECRET_KEY` is blank or still set to the default placeholder.
-- **Admin Login Hardening:** `POST /api/admin/login` uses Argon2id (`pwdlib`), constant-time username comparison, `5/60s` per-IP rate limiting (`429` + `Retry-After: 60`), audit rows (`admin.login_success` / `admin.login_failed`), and returns `503` if `ADMIN_PASSWORD_HASH` is unset. `override_flood_guard=true` always writes `broadcast.flood_guard_override` to `audit_logs`.
-- **Search & Pagination Bounds:** `GET /api/games` caps `limit <= 50` and `q <= 100`, and escapes SQL `LIKE` wildcards (`\`, `%`, `_`).
+- **Admin Login Hardening:** `POST /api/admin/login` uses Argon2id (`pwdlib`), constant-time username comparison, identical `401` messages for wrong username/password, configurable `ADMIN_LOGIN_RATE_LIMIT_PER_MINUTE` (default `5`/min per IP, `429` + `Retry-After: 60`), sanitized audit rows (`admin.login_success` / `admin.login_failed`), and returns `503` if `ADMIN_PASSWORD_HASH` is unset. `override_flood_guard=true` always writes `admin.override_flood_guard` to `audit_logs`, and concurrent live broadcasts return HTTP `409`.
+- **Search & Pagination Bounds:** `GET /api/games` caps `limit <= 50` and `q <= 100`, and escapes SQL `LIKE` wildcards (`\`, `%`, `_`). `GET /api/admin/broadcasts` caps `limit <= 50`.
 
 ## Automated Test Suite
 
-- **Backend:** `419` offline pytest tests (default, frozen `2026-12-23`, and frozen `2027-01-15`), `ruff` `0` errors.
+- **Backend:** `424` offline pytest tests (default, frozen `2026-12-23`, and frozen `2027-01-15`), `ruff` `0` errors.
 - **Frontend:** `32` Vitest + React Testing Library tests across `6` files (`CountdownTimer`, `GameCard`, `ChatWidget`, `HomePage`, `AdminAuth`, `BroadcastNowPanel`).
 
 ## Windows PowerShell Commands

@@ -33,9 +33,10 @@ py -3.13 -m venv .venv
 # 2. Create backend\.env from template and generate local secrets
 Copy-Item .env.example .env
 .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
-.\.venv\Scripts\python.exe -c "from app.core.security import hash_password; print(hash_password('DemoAdminPass123!'))"
+.\.venv\Scripts\python.exe ..\scripts\make_admin_hash.py
 # Paste the generated values into JWT_SECRET_KEY and ADMIN_PASSWORD_HASH in backend\.env
-# (DEMO_MODE allows booting without a custom JWT secret, but setting one keeps .env valid for all modes.)
+# (Set ADMIN_USERNAME=admin or your chosen operator username.
+#  Outside DEMO_MODE=true, FastAPI refuses to start with the placeholder JWT_SECRET_KEY.)
 
 # 3. Install pinned frontend dependencies and build frontend\dist
 cd ..\frontend
@@ -84,15 +85,15 @@ Free Play/
 │   │   ├── broadcast/          # Isolated multi-channel fan-out dispatcher + admin alerts + DEMO guards
 │   │   ├── api/                # REST routers (health, portal, games, chat, admin/channels/health)
 │   │   └── scheduler/          # APScheduler 3.x poll/expire/enrich/broadcast jobs
-│   ├── tests/                  # Automated pytest suite (419 offline tests)
-│   ├── .env.example            # Environment configuration template (68 settings)
+│   ├── tests/                  # Automated pytest suite (424 offline tests)
+│   ├── .env.example            # Environment configuration template (69 settings)
 │   ├── pytest.ini
 │   ├── requirements-dev.txt    # Dev-only tools (ruff, pytest-cov, freezegun)
 │   ├── requirements.lock       # Locked clean-machine transitive versions
 │   └── requirements.txt        # Exact Python 3.13-compatible package pins
 ├── frontend/                   # React 19 + Vite 8 + Tailwind 4 + TypeScript portal (32 Vitest tests)
 │   ├── public/demo-images/     # 6 self-hosted SVG placeholder banners for DEMO_MODE
-│   └── src/                    # HomePage, AdminLoginPage, AdminDashboardPage, GameCard, ChatWidget, StatusPanel, BroadcastLogTable, BroadcastNowPanel
+│   └── src/                    # HomePage, AdminLoginPage, AdminDashboardPage, RequireAdmin, GameCard, ChatWidget, StatusPanel, BroadcastLogTable, BroadcastNowPanel
 ├── docs/                       # SRS, FRONTEND.md, PROGRESS.md, Mermaid diagrams, PHASE2/PHASE3 test reports
 │   └── diagrams/
 ├── scripts/                    # run_demo.ps1, seed_demo.py, eval_ai.py, explain_ranking.py, dedup/expire/cleanup CLIs
@@ -225,8 +226,8 @@ Run all commands from `backend\` using a **single Uvicorn worker** (never `--wor
 
 ### Environment Variables Summary (`backend/.env.example`)
 
-All `68` configuration keys are documented with safe defaults/placeholders in [`backend/.env.example`](backend/.env.example):
-- **App, Demo & Security:** `APP_NAME`, `APP_ENV`, `LOG_LEVEL`, `CORS_ORIGINS`, `DEMO_MODE` (`false`), `DEMO_ALLOW_LIVE_SEND` (`false`), `SERVE_FRONTEND` (`true`), `DATABASE_URL` (SQLite default; MySQL URL commented), `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`, `JWT_SECRET_KEY`, `JWT_EXPIRE_MINUTES`, `CHAT_RATE_LIMIT_PER_MINUTE`.
+All `69` configuration keys are documented with safe defaults/placeholders in [`backend/.env.example`](backend/.env.example):
+- **App, Demo & Security:** `APP_NAME`, `APP_ENV`, `LOG_LEVEL`, `CORS_ORIGINS`, `DEMO_MODE` (`false`), `DEMO_ALLOW_LIVE_SEND` (`false`), `SERVE_FRONTEND` (`true`), `DATABASE_URL` (SQLite default; MySQL URL commented), `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`, `JWT_SECRET_KEY`, `JWT_EXPIRE_MINUTES`, `ADMIN_LOGIN_RATE_LIMIT_PER_MINUTE` (`5`), `CHAT_RATE_LIMIT_PER_MINUTE`.
 - **Gemini AI & Free-Tier Quotas:** `GEMINI_API_KEY`, `GEMINI_MODEL` (`gemini-3.5-flash-lite`), `GEMINI_TIMEOUT_SECONDS` (`8.0`), `GEMINI_MAX_RPM` (`12`), `GEMINI_SUMMARY_RESERVED_RPM` (`3`), `GEMINI_COOLDOWN_SECONDS` (`60`), `GEMINI_DAILY_COOLDOWN_SECONDS` (`600`).
 - **Ingestion, Reconciliation, Enrichment & Scheduler:** `ENABLE_SCHEDULER`, `POLL_INTERVAL_MINUTES` (`30`), `EXPIRY_INTERVAL_MINUTES` (`15`), `ENRICH_JOB_INTERVAL_MINUTES` (`10`), `ENRICH_JOB_BATCH` (`3`), `HTTP_TIMEOUT_SECONDS` (`10.0`), `USER_AGENT`, `GAMERPOWER_BASE_URL`, `CHEAPSHARK_BASE_URL`, `RSS_FEEDS`, `RECONCILE_MISS_THRESHOLD` (`2`), `RECONCILE_MIN_RATIO` (`0.5`), `RECONCILE_MAX_EXPIRE_RATIO` (`0.30`), `RECONCILE_MAX_EXPIRE_ABS` (`10`).
 - **Offer Classification & List Ranking (Step 8i v3 + A2):** `OFFER_RANK_ORDER` (default `full_game_store,full_game_key,store_content,early_access,playtest_beta,trial_temporary,unclassified_game`; all 7 categories must appear exactly once), `LIST_SORT_MODE` (`newest` default, or `ending_soon_then_newest`), `LIST_STORE_TIEBREAK` (`steam,epic,gog,other`, applied only when `listed_time` ties), `LIST_ORDER_WITHIN_RANK` (`time` default, or `store_then_time`). Lists and queries support category-word filters with zero new slash commands (e.g., `/latest playtests`, `/latest steam keys`, `"show playtests"`, `"dlc"`, `"keys"`, `"betas"`). Broadcast alert selection and order stay unchanged (only `non_game` exclusion applies).
@@ -281,9 +282,22 @@ Run all backend/ops scripts from `backend\` with Uvicorn stopped before running 
 
 Full frontend component map, security headers/CSP, and Vite/FastAPI serving details live in [`docs/FRONTEND.md`](docs/FRONTEND.md).
 
-- **Admin Access & Authentication (`/admin/login`, `/admin`):** Subtle **Admin** link in the public footer (hidden from the participant header). `POST /api/admin/login` verifies `ADMIN_PASSWORD_HASH` (Argon2id), enforces `5` attempts per `60s` per IP (`429` + `Retry-After: 60`), records `admin.login_success` / `admin.login_failed` audit rows, and returns a short-lived HS256 JWT stored in `sessionStorage` (`freeplay_admin_token`). Any `401` on protected requests clears storage and redirects to `/admin/login?expired=1`.
-- **Safe Admin Overview & History:** `GET /api/admin/summary` returns operational counts and booleans only (never configuration values or secrets). `GET /api/admin/channels/health` reports sanitized channel readiness, and `GET /api/admin/broadcasts` returns delivery history filterable by channel and status.
-- **Manual Broadcast Now (`POST /api/admin/broadcast`):** Defaults safely to `dry_run: true`, showing queued offers and target channels without sending. The dashboard disables buttons during requests, requires confirmation before sending, audits every `override_flood_guard` (`broadcast.flood_guard_override`) and manual run (`admin.broadcast_triggered`), and returns HTTP `409` in `DEMO_MODE=true` unless `DEMO_ALLOW_LIVE_SEND=true` (capped at `3` games per call).
+- **Admin Credentials (`scripts/make_admin_hash.py`):** Run from `backend\` (hidden password prompt, never echoes the password or stores it in shell history):
+  ```powershell
+  .\.venv\Scripts\python.exe ..\scripts\make_admin_hash.py
+  ```
+  Copy the printed Argon2id hash into `ADMIN_PASSWORD_HASH` (wrapped in single quotes to prevent `$` expansion), set `ADMIN_USERNAME=admin`, and set `JWT_SECRET_KEY` (`python -c "import secrets; print(secrets.token_hex(32))"`). Outside `DEMO_MODE=true`, FastAPI **refuses to start** with the placeholder `JWT_SECRET_KEY`.
+- **DEMO-ONLY Admin Credentials (never use your real password for demos):** For an offline demo session in PowerShell, generate a throwaway Argon2id hash for a demo-only password (for example `DemoOnly!2026` — never your personal/production password) and pass it only to the current terminal process before launching `.\scripts\run_demo.ps1`:
+  ```powershell
+  $demoHash = backend\.venv\Scripts\python.exe -c "from app.core.security import hash_password; print(hash_password('DemoOnly!2026'))"
+  $env:ADMIN_USERNAME = "admin"
+  $env:ADMIN_PASSWORD_HASH = $demoHash
+  .\scripts\run_demo.ps1 -Reseed
+  ```
+  Then sign in at `http://127.0.0.1:8000/admin/login` with username `admin` and `DemoOnly!2026`.
+- **Admin Access & Authentication (`/admin/login`, `/admin`):** Subtle **Admin** link in the public footer (hidden from the participant header); admin pages inject `<meta name="robots" content="noindex">`. `POST /api/admin/login` verifies `ADMIN_PASSWORD_HASH` (Argon2id), returns identical `401` messages whether username or password is wrong, enforces `ADMIN_LOGIN_RATE_LIMIT_PER_MINUTE` (default `5`/min per IP, `429` + `Retry-After: 60`), records sanitized `admin.login_success` / `admin.login_failed` audit rows, and returns a short-lived HS256 JWT stored in `sessionStorage` (`freeplay_admin_token`). Any `401` on protected requests clears storage and redirects via `RequireAdmin` to `/admin/login?expired=1` with a `"Session expired"` notice.
+- **Safe Admin Overview & History:** `GET /api/admin/summary` returns operational booleans, counts, and timestamps only (`database_ok`, `ai_configured`, `scheduler_enabled`, `demo_mode`, active/pending counts, `last_ingestion`/`last_enrichment`/`last_broadcast` times, `broadcast_totals` by status) — never configuration values, tokens, usernames, URLs, or IDs. `GET /api/admin/channels/health` is reused unchanged, and `GET /api/admin/broadcasts` returns paginated delivery history (`limit <= 50`, `offset`, filterable by channel and status, joined with game titles, sanitized errors).
+- **Manual Broadcast Now (`POST /api/admin/broadcast`):** Defaults safely to `dry_run: true` using read-only `preview_broadcast(...)` (`0` sends, `0` DB writes, `0` Gemini calls), displaying a preview table titled **"Nothing has been sent yet"**. Live execution requires `dry_run: false` **and** `confirm: true` (else `400`), shows an explicit confirmation dialog listing exact games and target channels, disables buttons while running, runs as `actor="admin:<username>"`, caps `override_flood_guard` limits at `25` (writing `admin.override_flood_guard`), rejects concurrent live broadcasts with `409`, returns per-channel `channel_summaries` with sanitized errors, and returns `409` in `DEMO_MODE=true` unless `DEMO_ALLOW_LIVE_SEND=true` **and** channel flags are enabled (max `3` games per call).
 
 ---
 
@@ -323,10 +337,10 @@ Copy `.env.example` to `.env` inside `backend/`:
 Copy-Item .env.example .env
 ```
 
-Generate a secure Argon2id admin password hash and JWT secret, then paste them into `backend/.env`:
+Generate a secure Argon2id admin password hash (hidden prompt) and JWT secret, then paste them into `backend/.env`:
 
 ```powershell
-.\.venv\Scripts\python.exe -c "from app.core.security import hash_password; print(hash_password('YourStrongAdminPassword'))"
+.\.venv\Scripts\python.exe ..\scripts\make_admin_hash.py
 .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
 ```
 
