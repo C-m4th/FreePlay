@@ -11,38 +11,45 @@ This document describes the architecture, security controls, backend-only displa
 - **Strict Dependency Pinning:** Every version in `frontend/package.json` is pinned exactly (no `^` or `~`), and `frontend/package-lock.json` is committed. `frontend/node_modules/` and `frontend/dist/` are gitignored.
 - **No Forbidden Automation Libraries:** Zero Playwright, Puppeteer, Selenium, Cypress, or scraping packages.
 
-## Component Map (Slices 1–3 + Part A)
+## Component Map (Slices 1–5 + Part A + C1–C4)
 
 ```text
 frontend/
   public/demo-images/               # 6 local SVG placeholder banners (no hotlinking)
   src/
     main.tsx                        # React root mount
-    App.tsx                         # BrowserRouter (/, /admin/* placeholder until Slice 4)
+    App.tsx                         # BrowserRouter (/, /admin/login, /admin, /admin/*)
     index.css                       # Tailwind CSS v4 entry
     types/api.ts                    # TypeScript contracts matching FastAPI schemas
     lib/
-      api.ts                        # Relative /api fetch helpers (config, games, facets, chat)
-      text.ts                       # Disclaimer stripper & exact claim_url-only linkifier
+      api.ts                        # Relative /api fetch helpers + adminFetch (central 401 logout)
+      auth.ts                       # sessionStorage JWT token helper + AUTH_EXPIRED_EVENT
+      text.ts                       # Disclaimer stripper & exact claim_urls-only linkifier
       urls.ts                       # Strict https:// link & safe image source validators
     pages/
       HomePage.tsx                  # Public directory, facet counts, guided empty states, 120s refresh
+      AdminLoginPage.tsx            # Operator login form (Argon2id + JWT, 429 & expired notice)
+      AdminDashboardPage.tsx        # Protected dashboard shell (DEMO banner, refresh, sign out)
       __tests__/HomePage.test.tsx   # RTL integration tests (mocked fetch + fake timers)
+      __tests__/AdminAuth.test.tsx  # Login, sessionStorage guard, and 401 ?expired=1 tests
     components/
       GameCard.tsx                  # Card UI, 4-line clamp toggle, image fallback, Ask button
-      ChatWidget.tsx                # Accessible floating Q&A dialog + starter prompts
+      ChatWidget.tsx                # Accessible floating Q&A dialog (70vh/bottom-sheet, Clear chat)
       CountdownTimer.tsx            # Adaptive Date.now() diff timer + local/UTC <time>
       HowWeSortPopover.tsx          # Accessible popover explaining default ranking order
       Footer.tsx                    # Mandatory GamerPower link, channel links, subtle Admin link
+      AdminGuard.tsx                # Atomic 3-state route guard (ok | missing | expired)
+      StatusPanel.tsx               # Safe summary cards (DB/AI/counts) + per-channel health cards
+      BroadcastLogTable.tsx         # Filterable delivery history table (channel, status, UTC tooltip)
+      BroadcastNowPanel.tsx         # Dry-run preview, override/retry flags, confirm dialog, result
       __tests__/CountdownTimer.test.tsx
       __tests__/GameCard.test.tsx
       __tests__/ChatWidget.test.tsx
+      __tests__/BroadcastNowPanel.test.tsx
     test/setup.ts                   # @testing-library/jest-dom + cleanup setup
 ```
 
-Planned in later Phase 4 slices:
-- **Slice 4:** `AdminLoginPage.tsx`, `AdminDashboardPage.tsx`, `StatusPanel.tsx`, `BroadcastLogTable.tsx`
-- **Slice 5:** `BroadcastNowPanel.tsx` (dry-run preview + confirmation)
+*Note:* Slice 6 (P3 extras: audit/error viewer UI and ingestion/dedup stats UI) remains cut unless explicitly requested.
 
 ## Data Flow
 
@@ -54,6 +61,8 @@ Planned in later Phase 4 slices:
 6. Opening **Ask FreePlay** (floating button or per-card **Ask about this game** button) calls `POST /api/chat`, runs pre-AI parity shortcuts (greetings, feedback, vague/category/store queries, and slash commands like `/latest`, `/steam`, `/latest epic` with 0 Gemini calls), renders plain text only (linkifying strictly exact URLs returned in `claim_urls` as `"Claim link"` anchors), never prints `"None"` for missing end dates (`"Limited time (check store page)"`), shows a neutral `"Assistant"` badge for greetings vs `"Guardrail"` for refusals, includes `"Clear chat"`, auto-scrolls to the newest answer, uses a `70vh` bottom-right desktop panel and full-width mobile bottom sheet, handles `429` (`Retry-After`) countdowns and store-data fallback badges cleanly, includes a one-time non-error note explaining that feeds lack CPU/GPU/RAM specs, and restores focus to the trigger button on close or `Escape`.
 7. When `frontend/dist` is built and `SERVE_FRONTEND=true`, FastAPI serves static assets from `/assets` and uses a `404` exception handler (only for `GET`/`HEAD` requests outside `/api`, `/health`, `/docs`, `/redoc`, `/openapi.json`, `/.well-known`, and `/assets`). Existing static files inside `dist` (such as `/favicon.svg` and `/demo-images/*.svg`) are served directly; `index.html` is served **only** when `Accept` includes `text/html` and the path has no file extension, so API routes are never shadowed and probes like `/.well-known/appspecific/com.chrome.devtools.json` return plain `404`.
 8. The public header hides Admin access from study participants; a subtle **Admin** link lives in the footer (`/admin`).
+9. **Admin Authentication & Dashboard (Slice 4):** `AdminLoginPage` calls `POST /api/admin/login` directly (bypassing `adminFetch` so wrong-password `401` errors stay inline rather than triggering global logout), stores the returned Bearer JWT in `sessionStorage` (`freeplay_admin_token`), and redirects to `/admin`. `AdminGuard` monitors `AUTH_EXPIRED_EVENT` with an atomic 3-state transition (`"ok" | "missing" | "expired"`) so any `401` from protected `adminFetch` calls clears storage and redirects cleanly to `/admin/login?expired=1`. `AdminDashboardPage` loads `GET /api/admin/summary` (counts and booleans only — never config values or secrets), `GET /api/admin/channels/health`, and filterable `GET /api/admin/broadcasts` into `StatusPanel` and `BroadcastLogTable`.
+10. **Manual Broadcast Now (Slice 5):** `BroadcastNowPanel` defaults to a side-effect-free `POST /api/admin/broadcast` with `dry_run: true`, showing exact queued games, derived store labels, category labels, and target channels (or the `DEMO_MODE` block notice). **Send Broadcast Now** stays disabled until a non-empty unblocked preview exists and no request is running, opens an accessible confirmation dialog (`Escape` closes), supports audited `override_flood_guard` and `retry_abandoned` flags, triggers dashboard refresh after completion, and renders returned `BroadcastSweepReport` counts.
 
 ## Offline Demo Mode (`DEMO_MODE=true`)
 
@@ -85,7 +94,13 @@ Parity between `GameRead` and both `format_telegram_latest` and `format_discord_
   - `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`.
 - **Safe Links & Images:** Backend validates `claim_url` (`https://` only, else `null`), `image_url` (`https://` or safe root-relative path), and `DISCORD_INVITE_URL` (`https://discord.gg/...` or `https://discord.com/invite/...`). Frontend re-validates via `src/lib/urls.ts`, adds `target="_blank" rel="noopener noreferrer"` on every external link, sets `loading="lazy"`, `decoding="async"`, fixed `aspect-[16/9]`, and `referrerPolicy="no-referrer"` on every `<img>`, and falls back to an inline SVG placeholder on missing/broken images. Long card summaries (`> 200` chars) clamp to 4 lines with an accessible `"Read more"` / `"Show less"` toggle keeping `summary_label` visible.
 - **Startup JWT Guard:** Outside `DEMO_MODE=true`, FastAPI refuses to boot if `JWT_SECRET_KEY` is blank or still set to the default placeholder.
+- **Admin Login Hardening:** `POST /api/admin/login` uses Argon2id (`pwdlib`), constant-time username comparison, `5/60s` per-IP rate limiting (`429` + `Retry-After: 60`), audit rows (`admin.login_success` / `admin.login_failed`), and returns `503` if `ADMIN_PASSWORD_HASH` is unset. `override_flood_guard=true` always writes `broadcast.flood_guard_override` to `audit_logs`.
 - **Search & Pagination Bounds:** `GET /api/games` caps `limit <= 50` and `q <= 100`, and escapes SQL `LIKE` wildcards (`\`, `%`, `_`).
+
+## Automated Test Suite
+
+- **Backend:** `419` offline pytest tests (default, frozen `2026-12-23`, and frozen `2027-01-15`), `ruff` `0` errors.
+- **Frontend:** `32` Vitest + React Testing Library tests across `6` files (`CountdownTimer`, `GameCard`, `ChatWidget`, `HomePage`, `AdminAuth`, `BroadcastNowPanel`).
 
 ## Windows PowerShell Commands
 
@@ -103,7 +118,7 @@ npm run build
 ### One-Command Offline Demo (`scripts/run_demo.ps1`)
 ```powershell
 .\scripts\run_demo.ps1          # Offline demo DB + portal at http://127.0.0.1:8000
-.\scripts\run_demo.ps1 -Reseed  # Recreate backend\freeplay_demo.db from scratch
+.\scripts\run_demo.ps1 -Reseed  # Recreate backend\freeplay_demo.db (default -SoonestHours 12) and print Answer Key
 ```
 
 ### Run One-Command Mode (Real Data, FastAPI Serves `frontend/dist` at `:8000`)

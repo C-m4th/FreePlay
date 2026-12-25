@@ -84,15 +84,15 @@ Free Play/
 │   │   ├── broadcast/          # Isolated multi-channel fan-out dispatcher + admin alerts + DEMO guards
 │   │   ├── api/                # REST routers (health, portal, games, chat, admin/channels/health)
 │   │   └── scheduler/          # APScheduler 3.x poll/expire/enrich/broadcast jobs
-│   ├── tests/                  # Automated pytest suite (410 offline tests)
+│   ├── tests/                  # Automated pytest suite (419 offline tests)
 │   ├── .env.example            # Environment configuration template (68 settings)
 │   ├── pytest.ini
 │   ├── requirements-dev.txt    # Dev-only tools (ruff, pytest-cov, freezegun)
 │   ├── requirements.lock       # Locked clean-machine transitive versions
 │   └── requirements.txt        # Exact Python 3.13-compatible package pins
-├── frontend/                   # React 19 + Vite 8 + Tailwind 4 + TypeScript portal (22 Vitest tests)
+├── frontend/                   # React 19 + Vite 8 + Tailwind 4 + TypeScript portal (32 Vitest tests)
 │   ├── public/demo-images/     # 6 self-hosted SVG placeholder banners for DEMO_MODE
-│   └── src/                    # HomePage, GameCard, ChatWidget, CountdownTimer, HowWeSortPopover, Footer
+│   └── src/                    # HomePage, AdminLoginPage, AdminDashboardPage, GameCard, ChatWidget, StatusPanel, BroadcastLogTable, BroadcastNowPanel
 ├── docs/                       # SRS, FRONTEND.md, PROGRESS.md, Mermaid diagrams, PHASE2/PHASE3 test reports
 │   └── diagrams/
 ├── scripts/                    # run_demo.ps1, seed_demo.py, eval_ai.py, explain_ranking.py, dedup/expire/cleanup CLIs
@@ -274,6 +274,16 @@ Run all backend/ops scripts from `backend\` with Uvicorn stopped before running 
 - **Channel-Only Alerts in Phase 3:** `/subscribe` stores privacy-safe `(platform, chat_id)` and store filters cleanly, while individual subscriber DM push alerts remain deferred (disclosed in `/subscribe` replies).
 - **SQLite Tested Only:** Schema/ORM models are MySQL-ready via `DATABASE_URL`, but all automated and live tests ran against SQLite (`PyMySQL` untested).
 - **No Adapter HTTP Retry Loop / Email Alerts:** Source adapters rely on `10.0s` timeouts and 30-min scheduling rather than an internal per-request retry/rate-limit loop (`FR-005` Partial), and admin failure alerts support Telegram only (`FR-041` Email future work).
+
+---
+
+## Phase 4 — Web Portal, Admin Dashboard & Broadcast Now
+
+Full frontend component map, security headers/CSP, and Vite/FastAPI serving details live in [`docs/FRONTEND.md`](docs/FRONTEND.md).
+
+- **Admin Access & Authentication (`/admin/login`, `/admin`):** Subtle **Admin** link in the public footer (hidden from the participant header). `POST /api/admin/login` verifies `ADMIN_PASSWORD_HASH` (Argon2id), enforces `5` attempts per `60s` per IP (`429` + `Retry-After: 60`), records `admin.login_success` / `admin.login_failed` audit rows, and returns a short-lived HS256 JWT stored in `sessionStorage` (`freeplay_admin_token`). Any `401` on protected requests clears storage and redirects to `/admin/login?expired=1`.
+- **Safe Admin Overview & History:** `GET /api/admin/summary` returns operational counts and booleans only (never configuration values or secrets). `GET /api/admin/channels/health` reports sanitized channel readiness, and `GET /api/admin/broadcasts` returns delivery history filterable by channel and status.
+- **Manual Broadcast Now (`POST /api/admin/broadcast`):** Defaults safely to `dry_run: true`, showing queued offers and target channels without sending. The dashboard disables buttons during requests, requires confirmation before sending, audits every `override_flood_guard` (`broadcast.flood_guard_override`) and manual run (`admin.broadcast_triggered`), and returns HTTP `409` in `DEMO_MODE=true` unless `DEMO_ALLOW_LIVE_SEND=true` (capped at `3` games per call).
 
 ---
 
