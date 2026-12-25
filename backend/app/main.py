@@ -126,7 +126,10 @@ def create_app(
 
     gemini_client = GeminiClient(active_settings)
     chat_rate_limiter = SlidingWindowRateLimiter(active_settings.chat_rate_limit_per_minute)
-    admin_login_rate_limiter = SlidingWindowRateLimiter(max_requests=5, window_seconds=60.0)
+    admin_login_rate_limiter = SlidingWindowRateLimiter(
+        max_requests=active_settings.admin_login_rate_limit_per_minute,
+        window_seconds=60.0,
+    )
     active_channel_manager = channel_manager or ChannelManager(
         [
             TelegramChannel(

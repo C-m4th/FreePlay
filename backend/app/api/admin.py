@@ -21,6 +21,7 @@ from app.core.display import format_iso_utc
 from app.core.logging import sanitize_error_message
 from app.core.ranking import classify_offer
 from app.core.repositories import (
+    AICallLogRepository,
     AuditLogRepository,
     BroadcastLogRepository,
     GameRepository,
@@ -163,17 +164,30 @@ def get_admin_summary(
         if pending_channels
         else []
     )
-    last_checked = AuditLogRepository.get_latest_timestamp(db, "ingestion.poll")
+    last_ingestion = AuditLogRepository.get_latest_timestamp(db, "ingestion.poll")
+    last_enrichment = AICallLogRepository.get_latest_timestamp(db, task_type="summarize")
+    last_broadcast = BroadcastLogRepository.get_latest_timestamp(db)
+    broadcast_totals = BroadcastLogRepository.count_by_status(db)
+    scheduler_obj = getattr(request.app.state, "scheduler", None)
+    scheduler_enabled = scheduler_obj is not None and bool(getattr(scheduler_obj, "running", True))
     return AdminSummaryResponse(
         demo_mode=settings.demo_mode,
         demo_allow_live_send=settings.demo_allow_live_send,
         database_ok=database_ok,
         ai_configured=settings.is_ai_configured,
+        scheduler_enabled=scheduler_enabled,
         active_games_count=active_page.total,
         pending_broadcast_count=len(pending_games),
         enabled_channels=enabled_channels,
-        last_checked_at=format_iso_utc(last_checked),
-        last_checked_display=format_end_date(last_checked),
+        last_checked_at=format_iso_utc(last_ingestion),
+        last_checked_display=format_end_date(last_ingestion),
+        last_ingestion_at=format_iso_utc(last_ingestion),
+        last_ingestion_display=format_end_date(last_ingestion),
+        last_enrichment_at=format_iso_utc(last_enrichment),
+        last_enrichment_display=format_end_date(last_enrichment),
+        last_broadcast_at=format_iso_utc(last_broadcast),
+        last_broadcast_display=format_end_date(last_broadcast),
+        broadcast_totals=broadcast_totals,
     )
 
 
@@ -204,14 +218,16 @@ def get_admin_broadcasts(
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
     _admin: Annotated[str, Depends(get_current_admin)],
-    limit: int = Query(default=50, ge=1, le=100),
+    limit: int = Query(default=25, ge=1, le=50),
+    offset: int = Query(default=0, ge=0),
     channel: str | None = Query(default=None, max_length=32),
     status_filter: str | None = Query(default=None, alias="status", max_length=32),
 ) -> BroadcastHistoryResponse:
-    """Return recent broadcast log rows joined with game titles and sanitized errors."""
+    """Return paginated broadcast log rows joined with game titles and sanitized errors."""
     rows, total = BroadcastLogRepository.list_recent_with_games(
         db,
         limit=limit,
+        offset=offset,
         channel_name=channel,
         status=status_filter,
     )
@@ -239,9 +255,10 @@ def get_admin_broadcasts(
                 attempts=log_row.attempts,
                 error_message=safe_error,
                 sent_at=log_row.sent_at,
+                sent_at_display=format_end_date(log_row.sent_at) or "",
             )
         )
-    return BroadcastHistoryResponse(items=items, total=total)
+    return BroadcastHistoryResponse(items=items, total=total, limit=limit, offset=offset)
 
 
 def _normalize_requested_channels(raw_channels: list[str] | None) -> list[str] | None:

@@ -15,11 +15,21 @@ class AdminSummaryResponse(BaseModel):
     demo_allow_live_send: bool
     database_ok: bool
     ai_configured: bool
+    scheduler_enabled: bool
     active_games_count: int
     pending_broadcast_count: int
     enabled_channels: list[str] = Field(default_factory=list)
     last_checked_at: str | None = None
     last_checked_display: str | None = None
+    last_ingestion_at: str | None = None
+    last_ingestion_display: str | None = None
+    last_enrichment_at: str | None = None
+    last_enrichment_display: str | None = None
+    last_broadcast_at: str | None = None
+    last_broadcast_display: str | None = None
+    broadcast_totals: dict[str, int] = Field(
+        default_factory=lambda: {"sent": 0, "failed": 0, "abandoned": 0}
+    )
 
 
 class BroadcastHistoryItem(BaseModel):
@@ -34,13 +44,16 @@ class BroadcastHistoryItem(BaseModel):
     attempts: int
     error_message: str | None = None
     sent_at: datetime
+    sent_at_display: str = ""
 
 
 class BroadcastHistoryResponse(BaseModel):
-    """Paginated/capped broadcast delivery log returned to authenticated admins."""
+    """Paginated broadcast delivery log returned to authenticated admins."""
 
     items: list[BroadcastHistoryItem] = Field(default_factory=list)
     total: int = 0
+    limit: int = 25
+    offset: int = 0
 
 
 class BroadcastNowRequest(BaseModel):

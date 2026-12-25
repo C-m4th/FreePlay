@@ -49,6 +49,7 @@ class Settings(BaseSettings):
     admin_password_hash: str = ""
     jwt_secret_key: str = DEFAULT_JWT_PLACEHOLDER
     jwt_expire_minutes: int = Field(default=60, ge=5, le=1440)
+    admin_login_rate_limit_per_minute: int = Field(default=5, ge=1, le=60)
 
     # Google Gemini AI (model name strictly comes from env var GEMINI_MODEL)
     gemini_api_key: str | None = None

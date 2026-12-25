@@ -854,6 +854,19 @@ class AICallLogRepository:
         stmt = stmt.order_by(AICallLog.created_at.desc(), AICallLog.id.desc()).limit(limit)
         return list(session.scalars(stmt).all())
 
+    @staticmethod
+    def get_latest_timestamp(
+        session: Session,
+        *,
+        task_type: str | None = None,
+    ) -> datetime | None:
+        """Return the UTC timestamp of the newest AI call log row, or None."""
+        stmt = select(func.max(AICallLog.created_at))
+        if task_type:
+            stmt = stmt.where(AICallLog.task_type == task_type)
+        ts = session.scalar(stmt)
+        return _as_utc(ts) if ts is not None else None
+
 
 class AuditLogRepository:
     """Repository for writing and querying system audit events."""
@@ -1259,14 +1272,32 @@ class BroadcastLogRepository:
         return list(session.scalars(stmt).all())
 
     @staticmethod
+    def get_latest_timestamp(session: Session) -> datetime | None:
+        """Return the UTC timestamp of the newest BroadcastLog row, or None."""
+        ts = session.scalar(select(func.max(BroadcastLog.sent_at)))
+        return _as_utc(ts) if ts is not None else None
+
+    @staticmethod
+    def count_by_status(session: Session) -> dict[str, int]:
+        """Return broadcast delivery counts grouped by status."""
+        totals: dict[str, int] = {"sent": 0, "failed": 0, "abandoned": 0}
+        stmt = select(BroadcastLog.status, func.count(BroadcastLog.id)).group_by(
+            BroadcastLog.status
+        )
+        for status_val, count_val in session.execute(stmt).all():
+            totals[str(status_val)] = int(count_val or 0)
+        return totals
+
+    @staticmethod
     def list_recent_with_games(
         session: Session,
         *,
-        limit: int = 50,
+        limit: int = 25,
+        offset: int = 0,
         channel_name: str | None = None,
         status: str | None = None,
     ) -> tuple[list[tuple[BroadcastLog, Game | None]], int]:
-        """Return recent broadcast logs joined with Game rows plus total matching count."""
+        """Return paginated broadcast logs joined with Game rows plus total matching count."""
         conditions = []
         if channel_name and channel_name.strip():
             conditions.append(BroadcastLog.channel_name == channel_name.strip().lower())
@@ -1280,8 +1311,10 @@ class BroadcastLogRepository:
             items_stmt = items_stmt.where(*conditions)
 
         total = int(session.scalar(count_stmt) or 0)
-        items_stmt = items_stmt.order_by(BroadcastLog.sent_at.desc(), BroadcastLog.id.desc()).limit(
-            limit
+        items_stmt = (
+            items_stmt.order_by(BroadcastLog.sent_at.desc(), BroadcastLog.id.desc())
+            .offset(offset)
+            .limit(limit)
         )
         rows = [(log_row, game_row) for log_row, game_row in session.execute(items_stmt).all()]
         return rows, total
