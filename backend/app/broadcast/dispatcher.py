@@ -34,6 +34,11 @@ logger = logging.getLogger("freeplay.broadcast.dispatcher")
 
 _UNSET = object()
 
+
+class BroadcastAlreadyRunningError(RuntimeError):
+    """Raised when a manual broadcast is requested while another sweep holds the lock."""
+
+
 DeliveryStatus = Literal[
     "sent",
     "failed",
@@ -123,6 +128,11 @@ class BroadcastDispatcher:
         self._clock = clock
         self._lock = asyncio.Lock()
 
+    @property
+    def is_busy(self) -> bool:
+        """Return True while a broadcast sweep currently holds the dispatcher lock."""
+        return self._lock.locked()
+
     def _now(self) -> datetime:
         return _as_utc(self._clock())
 
@@ -172,8 +182,13 @@ class BroadcastDispatcher:
         pacing_seconds: float | None = None,
         retry_abandoned: bool = False,
         gemini_client: GeminiClient | None = None,
+        fail_if_busy: bool = False,
     ) -> BroadcastSweepReport:
         """Fan out pending active games across enabled channels under a concurrency lock."""
+        if fail_if_busy and self._lock.locked():
+            raise BroadcastAlreadyRunningError(
+                "A live broadcast is already in progress. Please wait for it to finish."
+            )
         async with self._lock:
             started_at = self._now()
             selected_channels = self._select_channels(channel_names)

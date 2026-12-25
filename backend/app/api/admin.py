@@ -9,17 +9,17 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.ai.fallback import format_end_date, resolve_display_store_name
-from app.broadcast.dispatcher import _UNSET
+from app.broadcast.dispatcher import _UNSET, BroadcastAlreadyRunningError
 from app.broadcast.service import (
-    DEMO_MAX_LIVE_SEND_PER_CALL,
+    OVERRIDE_MAX_LIMIT,
     DemoBroadcastBlockedError,
     broadcast_now,
+    preview_broadcast,
 )
 from app.core.config import Settings, get_settings
 from app.core.db import get_db
 from app.core.display import format_iso_utc
 from app.core.logging import sanitize_error_message
-from app.core.ranking import classify_offer
 from app.core.repositories import (
     AICallLogRepository,
     AuditLogRepository,
@@ -27,7 +27,6 @@ from app.core.repositories import (
     GameRepository,
 )
 from app.core.security import authenticate_admin, create_access_token, get_current_admin
-from app.core.visibility import VisibilityContext
 from app.schemas.admin import (
     AdminSummaryResponse,
     BroadcastDryRunResponse,
@@ -35,7 +34,7 @@ from app.schemas.admin import (
     BroadcastHistoryItem,
     BroadcastHistoryResponse,
     BroadcastNowRequest,
-    BroadcastPreviewTarget,
+    ChannelSweepSummary,
 )
 from app.schemas.auth import AdminLoginRequest, TokenResponse
 from app.schemas.health import AdminChannelsHealthResponse
@@ -279,12 +278,43 @@ def _normalize_requested_channels(raw_channels: list[str] | None) -> list[str] |
     return cleaned
 
 
+def _build_channel_summaries(
+    enabled_channels: list[str],
+    outcomes: list,  # type: ignore[type-arg]
+) -> list[ChannelSweepSummary]:
+    order: list[str] = []
+    buckets: dict[str, ChannelSweepSummary] = {}
+    for name in enabled_channels:
+        if name not in buckets:
+            order.append(name)
+            buckets[name] = ChannelSweepSummary(channel_name=name)
+    for outcome in outcomes:
+        name = outcome.channel_name
+        if name not in buckets:
+            order.append(name)
+            buckets[name] = ChannelSweepSummary(channel_name=name)
+        bucket = buckets[name]
+        if outcome.status == "sent":
+            bucket.sent += 1
+        elif outcome.status == "failed":
+            bucket.failed += 1
+        elif outcome.status == "abandoned":
+            bucket.abandoned += 1
+        elif outcome.status == "deferred":
+            bucket.deferred += 1
+        else:
+            bucket.skipped += 1
+    return [buckets[name] for name in order]
+
+
 @router.post(
     "/broadcast",
     response_model=BroadcastDryRunResponse | BroadcastExecuteResponse,
     responses={
-        status.HTTP_400_BAD_REQUEST: {"description": "Invalid channel selection"},
-        status.HTTP_409_CONFLICT: {"description": "Live sends disabled in DEMO_MODE"},
+        status.HTTP_400_BAD_REQUEST: {"description": "Invalid broadcast request"},
+        status.HTTP_409_CONFLICT: {
+            "description": "Live sends disabled in DEMO_MODE or broadcast already running"
+        },
         status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "Dispatcher unavailable"},
     },
     summary="Preview (dry_run=true) or trigger a manual Broadcast Now sweep",
@@ -298,6 +328,21 @@ async def trigger_manual_broadcast(
 ) -> BroadcastDryRunResponse | BroadcastExecuteResponse:
     """Safely preview pending broadcast targets or send them with explicit overrides audited."""
     requested_channels = _normalize_requested_channels(payload.channel_names)
+    if not payload.override_flood_guard and (
+        payload.max_age_hours is not None or payload.limit is not None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="max_age_hours and limit may only be changed when override_flood_guard=true.",
+        )
+
+    dispatcher = getattr(request.app.state, "dispatcher", None)
+    if dispatcher is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Broadcast dispatcher is unavailable.",
+        )
+
     channel_manager = getattr(request.app.state, "channel_manager", None)
     all_enabled = (
         [c.name for c in channel_manager.enabled_channels]
@@ -311,106 +356,81 @@ async def trigger_manual_broadcast(
     )
 
     if payload.dry_run:
-        if enabled_names:
-            preview_channels = list(enabled_names)
-        elif settings.demo_mode:
-            preview_channels = list(requested_channels or ["telegram", "discord"])
-        else:
-            preview_channels = []
-
-        flood_guard_applied = not payload.override_flood_guard
-        max_age_hours: int | None = (
-            None if payload.override_flood_guard else settings.broadcast_max_age_hours
+        preview = preview_broadcast(
+            dispatcher,
+            session=db,
+            game_ids=payload.game_ids,
+            channel_names=requested_channels,
+            max_age_hours=(payload.max_age_hours if payload.override_flood_guard else _UNSET),
+            limit=(payload.limit if payload.override_flood_guard else _UNSET),
+            retry_abandoned=payload.retry_abandoned,
+            override_flood_guard=payload.override_flood_guard,
+            settings=settings,
         )
-        if settings.demo_mode:
-            eff_limit: int | None = DEMO_MAX_LIVE_SEND_PER_CALL
-        else:
-            eff_limit = None if payload.override_flood_guard else settings.broadcast_max_per_sweep
-
-        targets: list[BroadcastPreviewTarget] = []
-        if preview_channels:
-            pending_games = BroadcastLogRepository.list_pending_games_for_channels(
-                db,
-                channel_names=preview_channels,
-                max_age_hours=max_age_hours,
-                limit=eff_limit,
-                game_ids=payload.game_ids,
-            )
-            vis = VisibilityContext.load(db)
-            for game in pending_games:
-                target_channels: list[str] = []
-                for ch_name in preview_channels:
-                    row = BroadcastLogRepository.get_for_game_channel(
-                        db,
-                        game_id=game.id,
-                        channel_name=ch_name,
-                    )
-                    if row is not None and row.status == "sent":
-                        continue
-                    if row is not None and row.status == "abandoned" and not payload.retry_abandoned:
-                        continue
-                    target_channels.append(ch_name)
-                if not target_channels:
-                    continue
-                cls = classify_offer(game, api_type=vis.get_api_type(game))
-                targets.append(
-                    BroadcastPreviewTarget(
-                        game_id=game.id,
-                        title=game.title,
-                        store_display=resolve_display_store_name(game.store, game.title),
-                        offer_category_label=cls.short_label,
-                        channels=target_channels,
-                    )
-                )
-
-        if settings.demo_mode and not settings.demo_allow_live_send:
-            live_send_blocked = True
-            blocked_reason: str | None = (
-                "Live sends are disabled in DEMO_MODE unless DEMO_ALLOW_LIVE_SEND=true."
-            )
-        elif not enabled_names:
-            live_send_blocked = True
-            blocked_reason = "No matching broadcast channels are currently enabled."
-        else:
-            live_send_blocked = False
-            blocked_reason = None
-
         return BroadcastDryRunResponse(
-            demo_mode=settings.demo_mode,
-            demo_allow_live_send=settings.demo_allow_live_send,
-            live_send_blocked=live_send_blocked,
-            blocked_reason=blocked_reason,
-            flood_guard_applied=flood_guard_applied,
-            max_age_hours=max_age_hours,
-            limit=eff_limit,
-            enabled_channels=enabled_names,
-            targets=targets,
-            total_games=len(targets),
+            demo_mode=preview.demo_mode,
+            demo_allow_live_send=preview.demo_allow_live_send,
+            live_send_blocked=preview.live_send_blocked,
+            blocked_reason=preview.blocked_reason,
+            flood_guard_applied=preview.flood_guard_applied,
+            max_age_hours=preview.max_age_hours,
+            limit=preview.limit,
+            enabled_channels=preview.enabled_channels,
+            targets=preview.targets,
+            games_by_channel=preview.games_by_channel,
+            total_games=preview.total_games,
+            abandoned_retry_count=preview.abandoned_retry_count,
         )
 
-    if settings.demo_mode and not settings.demo_allow_live_send:
+    if not payload.confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Confirmation required: set confirm=true to execute a live broadcast.",
+        )
+
+    if settings.demo_mode:
+        if not settings.demo_allow_live_send:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Live broadcasts are disabled in DEMO_MODE. "
+                    "Set DEMO_ALLOW_LIVE_SEND=true and enable at least one test channel "
+                    "to send (max 3 games per call)."
+                ),
+            )
+        if not enabled_names:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Live broadcasts in DEMO_MODE require DEMO_ALLOW_LIVE_SEND=true "
+                    "AND at least one enabled channel (ENABLE_TELEGRAM or ENABLE_DISCORD)."
+                ),
+            )
+
+    if dispatcher.is_busy:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "Live broadcasts are disabled in DEMO_MODE. "
-                "Set DEMO_ALLOW_LIVE_SEND=true to allow capped test-channel sends."
-            ),
+            detail="A live broadcast is already in progress. Please wait for it to finish.",
         )
 
-    dispatcher = getattr(request.app.state, "dispatcher", None)
-    if dispatcher is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Broadcast dispatcher is unavailable.",
-        )
-
+    actor = f"admin:{admin}"
+    eff_max_age: int | None | object = _UNSET
+    eff_limit: int | None | object = _UNSET
     if payload.override_flood_guard:
+        eff_max_age = payload.max_age_hours
+        eff_limit = (
+            min(payload.limit, OVERRIDE_MAX_LIMIT)
+            if payload.limit is not None
+            else OVERRIDE_MAX_LIMIT
+        )
         AuditLogRepository.record(
             db,
-            event_type="broadcast.flood_guard_override",
-            actor=admin,
+            event_type="admin.override_flood_guard",
+            actor=actor,
             message=f"Admin {admin} overrode broadcast flood guard",
             details={
+                "max_age_hours": eff_max_age,
+                "limit": eff_limit,
                 "channels": requested_channels,
                 "game_ids": payload.game_ids,
                 "retry_abandoned": payload.retry_abandoned,
@@ -421,21 +441,28 @@ async def trigger_manual_broadcast(
     try:
         report = await broadcast_now(
             dispatcher,
-            actor=admin,
+            actor=actor,
             game_ids=payload.game_ids,
             channel_names=requested_channels,
-            max_age_hours=(None if payload.override_flood_guard else _UNSET),
-            limit=(None if payload.override_flood_guard else _UNSET),
+            max_age_hours=eff_max_age,
+            limit=eff_limit,
             retry_abandoned=payload.retry_abandoned,
             settings=settings,
+            fail_if_busy=True,
         )
-    except DemoBroadcastBlockedError as exc:
+    except (DemoBroadcastBlockedError, BroadcastAlreadyRunningError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    if report.enrichment_error:
+        report.enrichment_error = sanitize_error_message(report.enrichment_error, settings)
+    for outcome in report.outcomes:
+        if outcome.error:
+            outcome.error = sanitize_error_message(outcome.error, settings)
 
     AuditLogRepository.record(
         db,
         event_type="admin.broadcast_triggered",
-        actor=admin,
+        actor=actor,
         message=(
             f"Admin {admin} executed Broadcast Now: considered={report.games_considered} "
             f"sent={report.sent_count} failed={report.failed_count} deferred={report.deferred_count}"
@@ -459,4 +486,5 @@ async def trigger_manual_broadcast(
     return BroadcastExecuteResponse(
         override_flood_guard=payload.override_flood_guard,
         report=report,
+        channel_summaries=_build_channel_summaries(report.enabled_channels, report.outcomes),
     )

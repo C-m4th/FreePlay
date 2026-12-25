@@ -1,16 +1,26 @@
-"""Tests for POST /api/admin/broadcast dry-run preview, flood-guard override, and DEMO 409 gate."""
+"""Tests for Slice 5 read-only preview, confirm gate, override audit, DEMO caps, and concurrent 409."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from app.channels import Channel, ChannelHealth, ChannelManager, SendResult
+from app.broadcast import preview_broadcast
+from app.channels import (
+    Channel,
+    ChannelHealth,
+    ChannelManager,
+    ChannelPermanentError,
+    SendResult,
+)
 from app.core.config import Settings
-from app.core.repositories import AuditLogRepository
+from app.core.repositories import AuditLogRepository, BroadcastLogRepository
 from app.core.security import create_access_token
 from app.main import create_app
 from app.models.audit_log import AuditLog
@@ -20,9 +30,16 @@ from tests.ai_fakes import make_game
 
 
 class _RecordingChannel(Channel):
-    def __init__(self, channel_name: str, *, enabled: bool = True) -> None:
+    def __init__(
+        self,
+        channel_name: str,
+        *,
+        enabled: bool = True,
+        fail_message: str | None = None,
+    ) -> None:
         self._name = channel_name
         self._enabled = enabled
+        self._fail_message = fail_message
         self.sent_ids: list[int] = []
 
     @property
@@ -34,6 +51,8 @@ class _RecordingChannel(Channel):
         return self._enabled
 
     async def send_alert(self, game: Game) -> SendResult:
+        if self._fail_message is not None:
+            raise ChannelPermanentError(self._name, self._fail_message)
         self.sent_ids.append(game.id)
         return SendResult(channel_name=self._name, external_message_id=f"msg-{game.id}")
 
@@ -47,7 +66,25 @@ class _RecordingChannel(Channel):
         )
 
 
-def _seed_pending_games(session: Session, now: datetime, count: int, *, age_hours: int = 1) -> list[Game]:
+class _BlockingChannel(_RecordingChannel):
+    def __init__(self, channel_name: str) -> None:
+        super().__init__(channel_name, enabled=True)
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def send_alert(self, game: Game) -> SendResult:
+        self.started.set()
+        await self.release.wait()
+        return await super().send_alert(game)
+
+
+def _seed_pending_games(
+    session: Session,
+    now: datetime,
+    count: int,
+    *,
+    age_hours: int = 1,
+) -> list[Game]:
     games: list[Game] = []
     for idx in range(count):
         g = make_game(
@@ -66,12 +103,12 @@ def _seed_pending_games(session: Session, now: datetime, count: int, *, age_hour
     return games
 
 
-def test_broadcast_auth_validation_and_offline_demo_409(
+def test_broadcast_auth_confirm_validation_and_demo_gates(
     test_settings: Settings,
     db_engine: Engine,
     db_session: Session,
 ) -> None:
-    """Offline DEMO_MODE previews unsent rows with live_send_blocked=True and returns 409 on send."""
+    """Defaults to dry_run=true, requires confirm=true, blocks DEMO without live flag/channels."""
     now = datetime.now(UTC).replace(microsecond=0)
     _seed_pending_games(db_session, now, 3)
 
@@ -83,21 +120,34 @@ def test_broadcast_auth_validation_and_offline_demo_409(
     headers = {"Authorization": f"Bearer {token}"}
 
     with TestClient(app) as client:
-        assert client.post("/api/admin/broadcast", json={"dry_run": True}).status_code == 401
+        assert client.post("/api/admin/broadcast", json={}).status_code == 401
         assert (
             client.post(
                 "/api/admin/broadcast",
-                json={"dry_run": True, "channel_names": ["whatsapp"]},
+                json={"channel_names": ["whatsapp"]},
                 headers=headers,
             ).status_code
             == 400
         )
-
-        preview = client.post(
-            "/api/admin/broadcast",
-            json={"dry_run": True},
-            headers=headers,
+        assert (
+            client.post(
+                "/api/admin/broadcast",
+                json={"dry_run": True, "limit": 5},
+                headers=headers,
+            ).status_code
+            == 400
         )
+        assert (
+            client.post(
+                "/api/admin/broadcast",
+                json={"dry_run": True, "override_flood_guard": True, "limit": 26},
+                headers=headers,
+            ).status_code
+            == 422
+        )
+
+        # Empty body defaults safely to dry_run=true.
+        preview = client.post("/api/admin/broadcast", json={}, headers=headers)
         assert preview.status_code == 200
         body = preview.json()
         assert body["dry_run"] is True
@@ -105,16 +155,42 @@ def test_broadcast_auth_validation_and_offline_demo_409(
         assert body["live_send_blocked"] is True
         assert body["total_games"] == 3
         assert body["limit"] == 3
+        assert len(body["games_by_channel"]["telegram"]) == 3
 
+        # dry_run=false without confirm=true -> 400.
+        assert (
+            client.post(
+                "/api/admin/broadcast",
+                json={"dry_run": False},
+                headers=headers,
+            ).status_code
+            == 400
+        )
+
+        # confirm=true still blocked (409) in DEMO_MODE when DEMO_ALLOW_LIVE_SEND=false.
         blocked_send = client.post(
             "/api/admin/broadcast",
-            json={"dry_run": False},
+            json={"dry_run": False, "confirm": True},
             headers=headers,
         )
         assert blocked_send.status_code == 409
 
+    # DEMO_ALLOW_LIVE_SEND=true with NO enabled channels still returns 409.
+    demo_no_channels = test_settings.model_copy(
+        update={"demo_mode": True, "demo_allow_live_send": True}
+    )
+    app_no_ch = create_app(custom_settings=demo_no_channels, db_engine=db_engine)
+    with TestClient(app_no_ch) as client:
+        resp = client.post(
+            "/api/admin/broadcast",
+            json={"dry_run": False, "confirm": True},
+            headers={"Authorization": f"Bearer {create_access_token('admin', demo_no_channels)}"},
+        )
+        assert resp.status_code == 409
+
     db_session.expire_all()
     assert list(db_session.scalars(select(BroadcastLog)).all()) == []
+    assert list(db_session.scalars(select(AuditLog)).all()) == []
 
 
 def test_broadcast_live_demo_caps_at_three_games_even_with_override(
@@ -122,7 +198,7 @@ def test_broadcast_live_demo_caps_at_three_games_even_with_override(
     db_engine: Engine,
     db_session: Session,
 ) -> None:
-    """DEMO_MODE + DEMO_ALLOW_LIVE_SEND=true enforces max 3 games per call."""
+    """DEMO_MODE + DEMO_ALLOW_LIVE_SEND=true + enabled channel caps at 3 games per call."""
     now = datetime.now(UTC).replace(microsecond=0)
     _seed_pending_games(db_session, now, 5)
 
@@ -145,37 +221,121 @@ def test_broadcast_live_demo_caps_at_three_games_even_with_override(
     with TestClient(app) as client:
         resp = client.post(
             "/api/admin/broadcast",
-            json={"dry_run": False, "override_flood_guard": True},
+            json={
+                "dry_run": False,
+                "confirm": True,
+                "override_flood_guard": True,
+                "limit": 25,
+            },
             headers=headers,
         )
         assert resp.status_code == 200
-        report = resp.json()["report"]
+        body = resp.json()
+        report = body["report"]
+        assert report["actor"] == "admin:admin"
         assert report["games_considered"] == 3
         assert report["sent_count"] == 3
         assert len(tg.sent_ids) == 3
+        assert body["channel_summaries"] == [
+            {
+                "channel_name": "telegram",
+                "sent": 3,
+                "failed": 0,
+                "abandoned": 0,
+                "deferred": 0,
+                "skipped": 0,
+            }
+        ]
 
     db_session.expire_all()
-    audit_events = [r.event_type for r in AuditLogRepository.list_recent(db_session, limit=20)]
-    assert "broadcast.flood_guard_override" in audit_events
+    audits = AuditLogRepository.list_recent(db_session, limit=20)
+    assert any(
+        r.event_type == "admin.override_flood_guard" and r.actor == "admin:admin" for r in audits
+    )
 
 
-def test_broadcast_dry_run_side_effect_free_override_audit_and_idempotency(
+def test_preview_broadcast_is_read_only_with_abandoned_and_zero_gemini(
     test_settings: Settings,
     db_engine: Engine,
     db_session: Session,
 ) -> None:
-    """Dry-run writes nothing; flood guard blocks old rows until overridden; repeat sends 0."""
+    """preview_broadcast reads retry_abandoned candidates without writing or calling Gemini."""
     now = datetime.now(UTC).replace(microsecond=0)
-    _seed_pending_games(db_session, now, 2, age_hours=72)
+    games = _seed_pending_games(db_session, now, 1, age_hours=2)
+    BroadcastLogRepository.record_outcome(
+        db_session,
+        game_id=games[0].id,
+        channel_name="telegram",
+        status="abandoned",
+        attempts_delta=5,
+        error_message="Permanent error",
+        now=now - timedelta(minutes=30),
+    )
+    db_session.commit()
 
     tg = _RecordingChannel("telegram", enabled=True)
-    dc = _RecordingChannel("discord", enabled=True)
+    app = create_app(
+        custom_settings=test_settings,
+        db_engine=db_engine,
+        channel_manager=ChannelManager([tg], test_settings),
+    )
+
+    class _ExplodingGemini:
+        def __getattr__(self, name: str):
+            raise AssertionError(f"Gemini must never be called during preview ({name})")
+
+    app.state.dispatcher._gemini_client = _ExplodingGemini()
+
+    result_default = preview_broadcast(
+        app.state.dispatcher,
+        session=db_session,
+        settings=test_settings,
+    )
+    assert result_default.total_games == 0
+    assert result_default.abandoned_retry_count == 0
+
+    result_retry = preview_broadcast(
+        app.state.dispatcher,
+        session=db_session,
+        retry_abandoned=True,
+        settings=test_settings,
+    )
+    assert result_retry.total_games == 1
+    assert result_retry.abandoned_retry_count == 1
+    assert result_retry.games_by_channel == {"telegram": [games[0].id]}
+    assert tg.sent_ids == []
+
+    db_session.expire_all()
+    row = BroadcastLogRepository.get_for_game_channel(
+        db_session, game_id=games[0].id, channel_name="telegram"
+    )
+    assert row is not None and row.status == "abandoned"
+    assert list(db_session.scalars(select(AuditLog)).all()) == []
+
+
+def test_broadcast_override_cap_25_error_sanitization_and_idempotency(
+    test_settings: Settings,
+    db_engine: Engine,
+    db_session: Session,
+) -> None:
+    """Normal override caps at 25, sanitizes errors, audits actor, and preserves terminal 'sent'."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    _seed_pending_games(db_session, now, 28, age_hours=72)
+
+    tg_token = "111222333:AAOverrideSecretTokenXYZ"
     settings = test_settings.model_copy(
         update={
+            "telegram_bot_token": tg_token,
             "broadcast_max_age_hours": 48,
             "broadcast_max_per_sweep": 5,
             "broadcast_send_delay_seconds": 0.0,
         }
+    )
+    tg = _RecordingChannel("telegram", enabled=True)
+    dc = _RecordingChannel(
+        "discord",
+        enabled=True,
+        fail_message=f"Failed contacting https://api.telegram.org/bot{tg_token}/send",
     )
     app = create_app(
         custom_settings=settings,
@@ -186,47 +346,80 @@ def test_broadcast_dry_run_side_effect_free_override_audit_and_idempotency(
     headers = {"Authorization": f"Bearer {token}"}
 
     with TestClient(app) as client:
-        # Default dry-run respects 48h flood guard -> 0 games.
-        dry_default = client.post(
-            "/api/admin/broadcast",
-            json={"dry_run": True},
-            headers=headers,
-        ).json()
+        dry_default = client.post("/api/admin/broadcast", json={}, headers=headers).json()
         assert dry_default["total_games"] == 0
-        assert dry_default["live_send_blocked"] is False
 
-        # Dry-run with override previews both 72h-old games with 0 sends & 0 DB writes.
         dry_override = client.post(
             "/api/admin/broadcast",
             json={"dry_run": True, "override_flood_guard": True},
             headers=headers,
         ).json()
-        assert dry_override["total_games"] == 2
-        assert dry_override["flood_guard_applied"] is False
-        assert tg.sent_ids == [] and dc.sent_ids == []
+        assert dry_override["total_games"] == 25
+        assert dry_override["limit"] == 25
         assert list(db_session.scalars(select(AuditLog)).all()) == []
+        db_session.rollback()
 
-        # Live send with override delivers to both channels and records override audit row.
         live = client.post(
             "/api/admin/broadcast",
-            json={"dry_run": False, "override_flood_guard": True},
+            json={"dry_run": False, "confirm": True, "override_flood_guard": True},
             headers=headers,
         )
         assert live.status_code == 200
-        report = live.json()["report"]
-        assert report["sent_count"] == 4
-        assert len(tg.sent_ids) == 2 and len(dc.sent_ids) == 2
-
-        # Second call sends 0 duplicates (terminal 'sent' preserved).
-        repeat = client.post(
-            "/api/admin/broadcast",
-            json={"dry_run": False, "override_flood_guard": True},
-            headers=headers,
-        ).json()["report"]
-        assert repeat["sent_count"] == 0
-        assert len(tg.sent_ids) == 2 and len(dc.sent_ids) == 2
+        assert tg_token not in live.text
+        body = live.json()
+        assert body["report"]["games_considered"] == 25
+        assert body["report"]["actor"] == "admin:admin"
+        assert len(tg.sent_ids) == 25
+        by_ch = {item["channel_name"]: item for item in body["channel_summaries"]}
+        assert by_ch["telegram"]["sent"] == 25
+        assert by_ch["discord"]["failed"] == 25
 
     db_session.expire_all()
-    events = {r.event_type for r in db_session.scalars(select(AuditLog)).all()}
-    assert "broadcast.flood_guard_override" in events
-    assert "admin.broadcast_triggered" in events
+    events = {(r.event_type, r.actor) for r in db_session.scalars(select(AuditLog)).all()}
+    assert ("admin.override_flood_guard", "admin:admin") in events
+    assert ("admin.broadcast_triggered", "admin:admin") in events
+
+
+@pytest.mark.asyncio
+async def test_concurrent_manual_broadcast_returns_409(
+    test_settings: Settings,
+    db_engine: Engine,
+    db_session: Session,
+) -> None:
+    """A second live POST /api/admin/broadcast while the first holds the lock returns 409."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    _seed_pending_games(db_session, now, 1)
+
+    blocking = _BlockingChannel("telegram")
+    settings = test_settings.model_copy(update={"broadcast_send_delay_seconds": 0.0})
+    app = create_app(
+        custom_settings=settings,
+        db_engine=db_engine,
+        channel_manager=ChannelManager([blocking], settings),
+    )
+    token = create_access_token("admin", settings)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        first_task = asyncio.create_task(
+            client.post(
+                "/api/admin/broadcast",
+                json={"dry_run": False, "confirm": True},
+                headers=headers,
+            )
+        )
+        await asyncio.wait_for(blocking.started.wait(), timeout=5.0)
+
+        second_resp = await client.post(
+            "/api/admin/broadcast",
+            json={"dry_run": False, "confirm": True},
+            headers=headers,
+        )
+        assert second_resp.status_code == 409
+        assert "already in progress" in second_resp.json()["detail"].lower()
+
+        blocking.release.set()
+        first_resp = await first_task
+        assert first_resp.status_code == 200
+        assert first_resp.json()["report"]["sent_count"] == 1

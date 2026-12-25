@@ -1165,6 +1165,7 @@ class BroadcastLogRepository:
         max_age_hours: int | None = 48,
         limit: int | None = 5,
         game_ids: Sequence[int] | None = None,
+        include_abandoned: bool = False,
     ) -> list[Game]:
         """Return active, unexpired games needing delivery to >= 1 enabled channel, oldest first."""
         unique_channels = list(
@@ -1185,12 +1186,13 @@ class BroadcastLogRepository:
         if game_ids is not None:
             conditions.append(Game.id.in_(list(game_ids)))
 
+        blocked_statuses = ("sent",) if include_abandoned else tuple(cls.TERMINAL_STATUSES)
         terminal_count_subq = (
             select(func.count(BroadcastLog.id))
             .where(
                 BroadcastLog.game_id == Game.id,
                 BroadcastLog.channel_name.in_(unique_channels),
-                BroadcastLog.status.in_(cls.TERMINAL_STATUSES),
+                BroadcastLog.status.in_(blocked_statuses),
             )
             .correlate(Game)
             .scalar_subquery()

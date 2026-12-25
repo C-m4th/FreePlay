@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.broadcast.dispatcher import BroadcastSweepReport
+from app.broadcast.service import BroadcastPreviewTarget
 
 
 class AdminSummaryResponse(BaseModel):
@@ -62,20 +63,13 @@ class BroadcastNowRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     dry_run: bool = True
+    confirm: bool = False
     channel_names: list[str] | None = None
     game_ids: list[int] | None = None
     override_flood_guard: bool = False
+    max_age_hours: int | None = Field(default=None, ge=1, le=720)
+    limit: int | None = Field(default=None, ge=1, le=25)
     retry_abandoned: bool = False
-
-
-class BroadcastPreviewTarget(BaseModel):
-    """One active offer that would be delivered during a manual broadcast."""
-
-    game_id: int
-    title: str
-    store_display: str
-    offer_category_label: str
-    channels: list[str] = Field(default_factory=list)
 
 
 class BroadcastDryRunResponse(BaseModel):
@@ -91,7 +85,20 @@ class BroadcastDryRunResponse(BaseModel):
     limit: int | None = None
     enabled_channels: list[str] = Field(default_factory=list)
     targets: list[BroadcastPreviewTarget] = Field(default_factory=list)
+    games_by_channel: dict[str, list[int]] = Field(default_factory=dict)
     total_games: int = 0
+    abandoned_retry_count: int = 0
+
+
+class ChannelSweepSummary(BaseModel):
+    """Per-channel outcome counts from one manual broadcast execution."""
+
+    channel_name: str
+    sent: int = 0
+    failed: int = 0
+    abandoned: int = 0
+    deferred: int = 0
+    skipped: int = 0
 
 
 class BroadcastExecuteResponse(BaseModel):
@@ -100,3 +107,4 @@ class BroadcastExecuteResponse(BaseModel):
     dry_run: Literal[False] = False
     override_flood_guard: bool
     report: BroadcastSweepReport
+    channel_summaries: list[ChannelSweepSummary] = Field(default_factory=list)
