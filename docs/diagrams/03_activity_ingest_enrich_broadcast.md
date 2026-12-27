@@ -1,43 +1,54 @@
-# Activity Diagram — Ingest, Enrich, and Broadcast Flow
+# Activity Diagram — Ingest, Reconcile, Enrich, Rank, and Broadcast Flow
 
-> Derived from `backend/app/ingestion/pipeline.py`, `backend/app/scheduler/jobs.py`, `backend/app/ai/summarizer.py`, and `backend/app/broadcast/dispatcher.py`.
+> Derived from `backend/app/ingestion/pipeline.py`, `reconciler.py`, `backend/app/core/visibility.py`, `ranking.py`, `backend/app/scheduler/jobs.py`, `backend/app/ai/summarizer.py`, and `backend/app/broadcast/dispatcher.py`.
 
 ```mermaid
 flowchart TD
-    Start(["Start: Scheduled Poll (30m) or Manual Trigger"]) --> FetchAll["Run IngestionPipeline.run()\nPoll GamerPower, CheapShark, RSS concurrently via asyncio.gather"]
-    FetchAll --> SourceCheck{"For each Source:\nFetch succeeded?"}
+    Start(["Start: App Lifespan / Trigger"]) --> DemoGate{"DEMO_MODE=true?"}
+    DemoGate -- "Yes" --> DemoOff["Scheduler, Ingestion, Reconcile & Enrichment\nforced OFF (uses freeplay_demo.db)"]
+    DemoOff --> ReadRank
 
-    SourceCheck -- "No (SourceFetchError)" --> LogSourceErr["Record AuditLog (ingestion.source_error)\nNotify AdminAlertService.record_failure()"]
-    SourceCheck -- "Yes" --> Normalize["Run normalize_raw_item()\nClean title, canonical store, strip UTM, parse UTC end_date"]
-
+    DemoGate -- "No" --> PollStart["30m ingestion_poll:\nIngestionPipeline.run()"]
+    PollStart --> FetchAll["Fetch GamerPower (?platform=pc full snapshot),\nCheapShark ($0 deals), RSS feeds concurrently"]
+    FetchAll --> SourceCheck{"Source succeeded?"}
+    SourceCheck -- "No (SourceFetchError)" --> LogSourceErr["AuditLog (ingestion.source_error)\nAdminAlertService.record_failure()"]
+    SourceCheck -- "Yes" --> Normalize["normalize_raw_item()\nTitle/store/URL/UTC end_date & EST->UTC published_date"]
     LogSourceErr --> CollectAll["Aggregate valid NormalizedGame items\n(other sources remain isolated)"]
     Normalize --> CollectAll
 
-    CollectAll --> DedupBatch["Run deduplicate_batch()\nPriority: gamerpower > cheapshark > rss\nKeys: claim_url_hash, GP slug, (store, normalized_title), generic-store bridge"]
-    DedupBatch --> UpsertLoop["GameRepository.upsert_game()\nInsert new games or merge metadata idempotently"]
-    UpsertLoop --> CommitPoll["Record AuditLog (ingestion.poll) and commit\nReset AdminAlertService.record_success() for healthy sources"]
+    CollectAll --> DedupBatch["deduplicate_batch()\nPriority: gamerpower > cheapshark > rss"]
+    DedupBatch --> RssConfirm{"RSS item absent from\nvalid GP snapshot?"}
+    RssConfirm -- "Yes" --> SkipRss["Skip & log ingest.skipped_unconfirmed_rss"]
+    RssConfirm -- "No" --> UpsertLoop["GameRepository.upsert_game()\nCross-source dedup, never reactivate merged"]
+    SkipRss --> Reconcile
+    UpsertLoop --> Reconcile["reconcile_snapshots()\nStore reconcile.source_snapshot & rss_published\n2-miss expiry, end_date backfill, >30% AND >10 breaker"]
+    Reconcile --> BreakerCheck{"Circuit-breaker\naborted?"}
+    BreakerCheck -- "Yes" --> AlertBreaker["AdminAlertService.send_alert()\n(reconcile:circuit_breaker)"]
+    BreakerCheck -- "No" --> CheckInserted{"report.inserted > 0?"}
+    AlertBreaker --> CheckInserted
 
-    CommitPoll --> CheckInserted{"report.inserted > 0\nor 5m Broadcast Sweep?"}
-    CheckInserted -- "No" --> EndNoOp(["End Cycle"])
-    CheckInserted -- "Yes" --> AcquireLock["BroadcastDispatcher.dispatch_pending()\nAcquire asyncio.Lock"]
+    EnrichJob["10m game_enrichment (batch=3):\nlist_ranked_games(sort=newest)"] --> EnrichCheck{"AI configured &\nnot in 429 cooldown?"}
+    EnrichCheck -- "Yes" --> EnrichStandalone["GameSummarizer.enrich_game_ids()\nPer-game 10.0s timeout, save AI or fallback"]
+    EnrichCheck -- "No" --> EndEnrich(["Skip Enrichment Cycle"])
+    EnrichStandalone --> ReadRank
 
-    AcquireLock --> QueryPending["list_pending_games_for_channels()\nActive, unexpired, first_seen >= now-48h, limit=5, oldest-first"]
+    CheckInserted -- "No" --> ReadRank["Public Read & Ranking Path:\nVisibilityContext + rank_offers(OFFER_RANK_ORDER,\nUTC listed_time, sort/facets)\n-> Web Portal, Bots & Q&A"]
+    CheckInserted -- "Yes" --> AcquireLock["5m Broadcast Sweep or Post-Insert Trigger"]
+
+    ManualAdmin["Admin Broadcast Now\n(POST /api/admin/broadcast)"] --> DryRunGate{"dry_run=true?"}
+    DryRunGate -- "Yes" --> PreviewOnly["preview_broadcast()\n0 sends, 0 DB writes, 0 AI calls"]
+    DryRunGate -- "No (confirm=true)" --> SafetyGate{"DEMO_MODE blocked OR\ndispatcher.is_busy?"}
+    SafetyGate -- "Yes" --> Return409(["Return HTTP 409 Conflict"])
+    SafetyGate -- "No" --> AcquireLock
+
+    AcquireLock --> QueryPending["list_pending_games_for_channels()\nActive, unexpired, VisibilityContext, 48h/5-cap/oldest-first"]
     QueryPending --> AnyPending{"Any pending\ngame IDs?"}
     AnyPending -- "No" --> EndSweep(["Release Lock & Return Report"])
-    AnyPending -- "Yes" --> CheckAI{"Target games need summary\nand Gemini configured\nand no 429 cooldown?"}
-
-    CheckAI -- "No" --> DeliverLoop["Sequential per-game delivery loop\n(3.0s pacing between attempted games)"]
-    CheckAI -- "Yes" --> EnrichTarget["GameSummarizer.enrich_game_ids()\nTarget sweep IDs only within 10.0s timeout"]
-    EnrichTarget --> EnrichOutcome{"Gemini JSON valid\nwithin RPM & timeout?"}
-    EnrichOutcome -- "Yes" --> SaveAISummary["Store ai_summary + ai_genre_tags\n(ai_is_fallback=False) + AICallLog"]
-    EnrichOutcome -- "No (Timeout/429/Invalid)" --> SaveFallback["Store deterministic build_fallback_summary()\n(ai_is_fallback=True) + AICallLog"]
-    SaveAISummary --> DeliverLoop
-    SaveFallback --> DeliverLoop
-
-    DeliverLoop --> ChannelLoop["For each enabled Channel\nin ChannelManager (try/except isolated)"]
-    ChannelLoop --> SendAlert["Check active/unexpired & BroadcastLog != sent/abandoned\nFormat HTML/Embed (claim_url + static GamerPower/channel links)\nSend via channel.send_alert() with bounded retry"]
-    SendAlert --> PersistOutcome["Commit BroadcastLog (sent / failed / abandoned)\nRecord AuditLog + update AdminAlertService"]
-    PersistOutcome --> MoreGames{"More pending\ngames in sweep?"}
+    AnyPending -- "Yes" --> PreEnrich["Target-only enrich_game_ids()\nPer-game 10.0s timeout (fallback on error/429)"]
+    PreEnrich --> DeliverLoop["Sequential per-game delivery (3.0s pacing)\nPre-send VisibilityContext re-check"]
+    DeliverLoop --> SendAlert["ChannelManager isolated send_alert()\nBounded retries / Retry-After / immutable sent"]
+    SendAlert --> PersistOutcome["Commit BroadcastLog & AuditLog\nUpdate AdminAlertService"]
+    PersistOutcome --> MoreGames{"More pending\ngames?"}
     MoreGames -- "Yes" --> DeliverLoop
     MoreGames -- "No" --> EndSweep
 ```

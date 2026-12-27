@@ -1,6 +1,6 @@
 # Entity-Relationship Diagram — FreePlay Database Schema
 
-> Derived directly from the real SQLAlchemy 2.x models in `backend/app/models/game.py`, `broadcast_log.py`, `ai_call_log.py`, `subscriber.py`, and `audit_log.py`.
+> Derived directly from the SQLAlchemy 2.x models in `backend/app/models/game.py`, `broadcast_log.py`, `ai_call_log.py`, `subscriber.py`, and `audit_log.py`. **Zero DDL changes** were introduced across Phases 3–4.
 
 ```mermaid
 erDiagram
@@ -20,7 +20,7 @@ erDiagram
         string worth "String(32), nullable"
         json genres "JSON list of strings, NOT NULL"
         json platforms "JSON list of strings, NOT NULL"
-        text min_specs "Text, nullable"
+        text min_specs "Text, nullable (unused by official feeds)"
         text ai_summary "Text, nullable"
         json ai_genre_tags "JSON list of strings, NOT NULL"
         boolean ai_is_fallback "Boolean, NOT NULL, default False"
@@ -72,12 +72,15 @@ erDiagram
     games |o--o{ ai_call_logs : "records AI telemetry (ON DELETE SET NULL)"
 ```
 
-## Constraints, Indexes & Storage Notes
+## Constraints, Zero-DDL Metadata & Database Portability Notes
 
-| Table | Unique Constraints | Composite / Key Indexes | Privacy & Integrity Design |
+| Table | Unique Constraints | Key Indexes | Design & Operational Notes |
 | :--- | :--- | :--- | :--- |
-| `games` | `uq_game_store_norm_title` (`store`, `normalized_title`), `uq_game_claim_url_hash` (`claim_url_hash`) | `ix_games_status_end_date` (`status`, `end_date`), `ix_games_status_store` (`status`, `store`) | SHA-256 `claim_url_hash` (`String(64)`) prevents MySQL InnoDB index-length errors on long URLs; `UTCDateTime` stores naive UTC on SQLite and rehydrates aware UTC in Python. |
-| `broadcast_logs` | `uq_broadcast_game_channel` (`game_id`, `channel_name`) | `game_id`, `channel_name`, `status` | Guarantees at most one row per `(game, channel)`; `ON DELETE CASCADE` removes delivery logs if a game row is deleted. |
+| `games` | `uq_game_store_norm_title` (`store`, `normalized_title`), `uq_game_claim_url_hash` (`claim_url_hash`) | `ix_games_status_end_date`, `ix_games_status_store` | SHA-256 `claim_url_hash` (`String(64)`) prevents MySQL InnoDB index-length limits; `UTCDateTime` persists UTC reliably; `min_specs` remains `NULL` because official feeds provide no hardware specs. |
+| `broadcast_logs` | `uq_broadcast_game_channel` (`game_id`, `channel_name`) | `game_id`, `channel_name`, `status` | At most one row per `(game, channel)`; `"sent"` is strictly terminal/immutable; `ON DELETE CASCADE` removes logs when a game is deleted. |
 | `ai_call_logs` | None | `game_id`, `task_type` | `ON DELETE SET NULL` preserves latency and fallback telemetry even if a game row is later purged. |
-| `subscribers` | `uq_subscriber_platform_chat` (`platform`, `chat_id`) | `platform` | `SubscriberRepository` strips all non-ID/PII keys (`_ALLOWED_PREFERENCE_KEYS = {"stores", "guild_id", "channel_id"}`); `/unsubscribe` immediately hard-deletes rows. |
-| `audit_logs` | None | `event_type` | Immutable operational trail (`ingestion.*`, `scheduler.expiry`, `broadcast.*`, `admin.alert_*`). |
+| `subscribers` | `uq_subscriber_platform_chat` (`platform`, `chat_id`) | `platform` | `SubscriberRepository` allows only `{"stores", "guild_id", "channel_id"}`; `/unsubscribe` hard-deletes rows immediately. |
+| `audit_logs` | None | `event_type` | Immutable trail plus zero-DDL JSON state: `ingestion.*`, `scheduler.expiry`, `reconcile.source_snapshot` (`entry_types_by_id`, `entry_published_by_id`, `slug_to_id`, `confirmed_game_ids`, `miss_counts`), `reconcile.rss_published`, `dedup.duplicate_merged`, `cleanup.non_game_expired`, `ingest.skipped_unconfirmed_rss`, `expired.missing_from_source`, `broadcast.*`, `admin.alert_*`, `admin.login_*`, `admin.override_flood_guard`, `admin.broadcast_triggered`. |
+
+- **Database Engine & Demo Isolation:** MySQL is **design-ready, SQLite is the tested database**. Live data uses `backend/freeplay.db`; `DEMO_MODE=true` uses completely isolated fictional `backend/freeplay_demo.db` (`scripts/seed_demo.py` hard-refuses `freeplay.db`).
+- **Retention Future Work:** Automatic scheduled pruning of `reconcile.source_snapshot` (~9.5 KB/poll) and `reconcile.rss_published` rows in `audit_logs` is documented as future work before multi-month hosting.

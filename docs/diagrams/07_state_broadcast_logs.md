@@ -1,25 +1,27 @@
 # State Diagram — `broadcast_logs` Delivery Lifecycle
 
-> Derived from `backend/app/models/broadcast_log.py`, `backend/app/core/repositories.py` (`BroadcastLogRepository`), and `backend/app/broadcast/dispatcher.py` (`BroadcastDispatcher`).
+> Derived from `backend/app/models/broadcast_log.py`, `backend/app/core/repositories.py` (`BroadcastLogRepository`), `backend/app/core/visibility.py`, `backend/app/broadcast/service.py`, and `backend/app/broadcast/dispatcher.py`.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Pending: Active, unexpired game within 48h window\n(no broadcast_logs row yet for game_id, channel_name)
+    [*] --> Pending: Eligible active offer (VisibilityContext OK,\n48h window or audited override <= 25)
 
     Pending --> Sent: channel.send_alert() succeeds\nstatus="sent", attempts=real_attempts
-    Pending --> Failed: Transient or permanent error with total_attempts < 5\nOR rate-limit deferral retry_after > 30s (attempts_delta=0)
-    Pending --> Abandoned: Error exhausts max_total_attempts\n(only when max_total_attempts <= max_retries)
+    Pending --> Failed: Transient/permanent error (total_attempts < 5)\nOR Retry-After > 30s deferral (attempts_delta=0)
+    Pending --> Abandoned: Error exhausts max_total_attempts\n(when max_total_attempts <= max_retries)
 
     Failed --> Sent: Later sweep send_alert() succeeds\nstatus="sent"
-    Failed --> Failed: Later sweep fails with total_attempts < 5\nOR rate-limit deferral retry_after > 30s (attempts_delta=0)
-    Failed --> Abandoned: Cumulative total_attempts >= 5\n(BROADCAST_MAX_TOTAL_ATTEMPTS)\nLogs broadcast.abandoned + AdminAlertService
+    Failed --> Failed: Later sweep fails (total_attempts < 5)\nOR Retry-After > 30s deferral (attempts_delta=0)
+    Failed --> Abandoned: Cumulative total_attempts >= 5\nLogs broadcast.abandoned + AdminAlertService
 
-    Abandoned --> Failed: Manual broadcast_now(..., retry_abandoned=True)\nreset_abandoned() sets status="failed", attempts=0, error_message=None\nLogs broadcast.retry_abandoned
+    Abandoned --> Failed: Manual broadcast_now(retry_abandoned=True, confirm=True)\nreset_abandoned() sets status="failed", attempts=0\nLogs broadcast.retry_abandoned
 
     Sent --> [*]: Terminal & immutable\nrecord_outcome() and reset_abandoned() never overwrite "sent"
 ```
 
-## Notes on Pre-Send Skips & Expiry
-- **Logical `Pending` vs Persisted Row:** Before the first delivery outcome is recorded for `(game_id, channel_name)`, no row exists in `broadcast_logs`. `BroadcastLogRepository.list_pending_games_for_channels()` selects active, unexpired games lacking a terminal row (`"sent"` or `"abandoned"`).
-- **Rate-Limit Deferrals (`skipped` attempt increment):** When a channel raises `ChannelRateLimitError` with `retry_after > BROADCAST_RETRY_MAX_SECONDS` (`30.0s`), `BroadcastDispatcher` emits `AuditLog(event_type="broadcast.deferred")` and records `status="failed"` with `attempts_delta=0` so rate-limit backpressure never prematurely exhausts the 5-attempt lifetime cap.
-- **Game Expiration (`skipped_expired`):** If a game's `status` becomes `"expired"` or `end_date <= now` while in `Pending` or `Failed`, `BroadcastDispatcher` skips delivery (`status="skipped_expired"`) without creating or advancing attempts.
+## Notes on Pre-Send Gates, Dry-Run Preview & Skips
+- **Logical `Pending` vs Persisted Row:** Before the first delivery attempt completes for `(game_id, channel_name)`, no row exists in `broadcast_logs`.
+- **Read-Only Dry-Run Preview (`preview_broadcast`):** `POST /api/admin/broadcast` with `dry_run=true` reads pending offers (`include_abandoned=True` when previewing retries) **without** transitioning any row state, writing `audit_logs`, calling Gemini, or sending messages.
+- **API Safety Gates (`HTTP 409` / `HTTP 400`):** Live sends require `confirm=true` (`400` otherwise). `DEMO_MODE=true` rejects live sends (`409`) unless `DEMO_ALLOW_LIVE_SEND=true` AND at least one channel is enabled (max `3` games/call). Concurrent manual requests return `409` while `BroadcastDispatcher._lock` is held. Audited flood-guard overrides (`admin.override_flood_guard`) cap `limit <= 25`.
+- **Rate-Limit Deferrals (`attempts_delta=0`):** When a channel raises `ChannelRateLimitError` with `retry_after > 30.0s`, the dispatcher records `broadcast.deferred` and leaves `attempts` unchanged.
+- **Visibility & Expiry Skips:** Offers failing `VisibilityContext` (`inactive`, `expired_end_date`, `merged_duplicate`, `non_game`, `unconfirmed_rss`, `suspect_past_description`) are skipped (`skipped_expired` for expired items) without creating or advancing attempts.

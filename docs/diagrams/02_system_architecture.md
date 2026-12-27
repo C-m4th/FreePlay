@@ -1,37 +1,40 @@
 # System Architecture & Component Diagram
 
-> Derived from `backend/app/main.py`, `backend/app/core/`, `backend/app/ingestion/`, `backend/app/ai/`, `backend/app/channels/`, `backend/app/broadcast/`, `backend/app/api/`, and `backend/app/scheduler/`.
+> Derived from `backend/app/`, `frontend/src/`, and `scripts/`.
 
 ```mermaid
 flowchart TB
     subgraph ExtSources["Permitted Official Data Sources"]
-        GP["GamerPower Public API\n(/api/giveaways?platform=pc&type=game)"]
+        GP["GamerPower Public API\n(/api/giveaways?platform=pc)"]
         CS["CheapShark Public API\n(/api/1.0/deals?upperPrice=0)"]
         RSS["Configured Official RSS Feeds\n(RSS_FEEDS via feedparser)"]
     end
 
-    subgraph ClientUI["Frontend & REST Consumers"]
-        WebUI["React + Vite + Tailwind SPA\n(Planned, Phase 4: Web Portal & Admin Dashboard)"]
-        RestClient["REST / Curl / Eval Clients"]
+    subgraph ClientUI["Frontend & Demo Entrypoints"]
+        WebUI["React 19 + Vite 8 + Tailwind 4 SPA\n(HomePage, GameCard, CountdownTimer, ChatWidget,\nAdminLoginPage, RequireAdmin, AdminDashboardPage,\nStatusPanel, BroadcastLogTable, BroadcastNowPanel)"]
+        DemoLaunch["Offline Demo Launcher\n(scripts/seed_demo.py + scripts/run_demo.ps1\nfreeplay_demo.db, 6 local SVGs)"]
+        RestClient["REST / Ops CLI Clients\n(eval_ai.py, explain_ranking.py, dedup/expire/cleanup)"]
     end
 
     subgraph Backend["Single-Process FastAPI Backend (Uvicorn 1 Worker)"]
         direction TB
 
-        subgraph APILayer["FastAPI REST Routers (app/api/)"]
+        subgraph APILayer["FastAPI REST Routers + Middleware (app/api/, app/main.py)"]
+            Middleware["PORTAL_CSP & Security Headers\nCORS Allowlist | Startup JWT Guard\nSERVE_FRONTEND /assets + 404 HTML Fallback"]
             HealthRouter["health.py\nGET /health, /api/health"]
-            GamesRouter["games.py\nGET /api/games, /api/games/{id}"]
+            PortalRouter["portal.py\nGET /api/portal/config"]
+            GamesRouter["games.py\nGET /api/games, /api/games/facets, /api/games/{id}"]
             ChatRouter["chat.py\nPOST /api/chat (Rate-Limited)"]
-            AdminRouter["admin.py\nGET /api/admin/channels/health (JWT)\n(+ Phase 4 Login/Broadcast/Logs)"]
+            AdminRouter["admin.py\nPOST /login | GET /summary | GET /channels/health\nGET /broadcasts | POST /broadcast (dry_run/confirm)"]
         end
 
-        subgraph SchedLayer["APScheduler 3.x (app/scheduler/)"]
-            Jobs["AsyncIOScheduler (UTC)\ningestion_poll (30m) | game_expiry (15m) | game_broadcast (5m)"]
+        subgraph SchedLayer["APScheduler 3.x UTC (app/scheduler/) — OFF in DEMO_MODE"]
+            Jobs["AsyncIOScheduler\ningestion_poll (30m) | game_expiry (15m)\ngame_enrichment (10m, batch 3) | game_broadcast (5m)"]
         end
 
-        subgraph IngestLayer["Ingestion & Dedup (app/ingestion/)"]
+        subgraph IngestLayer["Ingestion, Dedup & Reconciliation (app/ingestion/)"]
             SourceABC["Source ABC (base.py)\nGamerPowerSource | CheapSharkSource | RSSSource"]
-            NormDedup["normalizer.py + dedup.py\nIngestionPipeline (pipeline.py)"]
+            NormDedup["normalizer.py (UTC EST/EDT) + dedup.py\nreconciler.py + IngestionPipeline (pipeline.py)"]
         end
 
         subgraph AILayer["AI & Guardrails Layer (app/ai/)"]
@@ -42,7 +45,7 @@ flowchart TB
         end
 
         subgraph BroadcastLayer["Broadcast & Alerts (app/broadcast/)"]
-            Dispatcher["BroadcastDispatcher + broadcast_now()\n(asyncio.Lock, 48h/5-cap/3s pacing, backoff)"]
+            Dispatcher["BroadcastDispatcher + preview_broadcast() + broadcast_now()\n(asyncio.Lock, 48h/5-cap/3s pacing, confirm/override/DEMO guards)"]
             AdminAlerts["AdminAlertService\n(threshold=3, cooldown=900s)"]
         end
 
@@ -50,13 +53,13 @@ flowchart TB
             ChMgr["ChannelManager + Channel ABC\n(formatting.py HTML/Embed/URL Rules)"]
             TgCh["TelegramChannel\n(PTB v22.8 Polling + Channel + DM)"]
             DcCh["DiscordChannel\n(discord.py v2.7.1 Gateway + Webhook)"]
-            ExtCh["MetaChannel / WhatsAppChannel\n(Planned, Phase 6 — Feature-Flagged Off)"]
+            ExtCh["MetaChannel / WhatsAppChannel\n(Deferred — Optional, Outside Delivered Scope)"]
         end
 
-        subgraph CoreData["Core & Persistence (app/core/, app/models/)"]
-            CoreMods["config.py | security.py (Argon2id + JWT)\nlogging.py (SecretRedactingFilter) | rate_limit.py"]
-            Repos["repositories.py\nGameRepo | SubscriberRepo | BroadcastLogRepo | AICallLogRepo | AuditLogRepo"]
-            DB[("SQLAlchemy 2.x ORM\nSQLite default (MySQL-ready via DATABASE_URL)")]
+        subgraph CoreData["Core Domain & Persistence (app/core/, app/models/)"]
+            CoreMods["config.py (69 vars) | security.py (Argon2id + JWT)\nlogging.py (Redaction) | rate_limit.py (Chat + Login)\nranking.py | visibility.py | display.py"]
+            Repos["repositories.py\nGameRepo | SubscriberRepo | BroadcastLogRepo\nAICallLogRepo | AuditLogRepo"]
+            DB[("SQLAlchemy 2.x ORM\nSQLite default (freeplay.db / freeplay_demo.db)\nMySQL design-ready (SQLite tested)")]
         end
     end
 
@@ -66,10 +69,13 @@ flowchart TB
         DcAPI["Discord API\n(Bot Gateway, Slash Commands, Webhooks)"]
     end
 
-    WebUI -. "HTTP/JSON + CORS\n(Planned, Phase 4)" .-> APILayer
-    RestClient --> APILayer
+    WebUI --> Middleware
+    DemoLaunch --> Middleware
+    RestClient --> Middleware
+    Middleware --> APILayer
 
     Jobs --> NormDedup
+    Jobs --> SummarizerQA
     Jobs --> Dispatcher
     Jobs --> Repos
 
@@ -91,6 +97,7 @@ flowchart TB
     SummarizerQA --> Repos
     GeminiWrap --> GeminiAPI
 
+    AdminRouter --> Dispatcher
     Dispatcher --> ChMgr
     Dispatcher --> AdminAlerts
     Dispatcher --> Repos
@@ -99,7 +106,7 @@ flowchart TB
 
     ChMgr --> TgCh
     ChMgr --> DcCh
-    ChMgr -. "Disabled (Phase 6)" .-> ExtCh
+    ChMgr -. "Disabled (Deferred)" .-> ExtCh
 
     TgCh --> TgAPI
     DcCh --> DcAPI
