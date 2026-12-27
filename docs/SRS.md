@@ -1,14 +1,63 @@
 # Software Requirements Specification (SRS)
 ## FreePlay — AI-Powered Free PC Game Alert & Broadcasting System
 
+### Document Control
+
 | Field | Value |
 | :--- | :--- |
+| **Document Title** | Software Requirements Specification (SRS) — FreePlay: AI-Powered Free PC Game Alert & Broadcasting System |
+| **Version** | `1.0` |
+| **Date** | `2026-12-27` |
+| **Author** | M G C M Fernando (Reg No: `2022ICTS52`) |
 | **Course / Module** | TICT3153 Software Engineering, University of Vavuniya |
-| **Student / Author** | M G C M Fernando (Reg No: `2022ICTS52`) |
 | **Target Showcase** | ICT Expo 5.0 (Final Deadline: 23 December 2026) |
 | **Standard Reference** | ISO/IEC/IEEE 29148:2018 |
-| **Repository Baseline** | Phase 3 complete + Step 8h & Step 8i v3 (`387` automated tests across `37` test files, `89.8%` `app/` coverage, `62/62` `.env.example` parity, verified frozen `2026-12-23` & `2027-01-15`) |
-| **Live Gate Note** | Live Telegram, Discord, dedup, stale-offer, and non-game cleanup checks passed; Step 8i v3 ranking live re-test ready; see [`docs/PHASE3_TEST_REPORT.md`](PHASE3_TEST_REPORT.md) (`phase-3-done` deferred until user confirms) |
+| **Verified Repository Baseline** | Phase 4 complete (Slices 1–5 + Part A + C1–C4 + Slice 4–5 Gap Updates; Slice 6 P3 extras deferred; tag `portal-v1` at `9dcec6c8`). Backend: **`424` passing offline `pytest` tests across `45` files**, **`90.4%` (`90%` rounded) `backend/app/` statement coverage** (`6,783` statements, `653` missed). Frontend: **`32` passing offline Vitest tests across `6` files**, `0` errors on `format:check`, `typecheck`, `lint`, and Vite `build`. Config parity: **`69/69` (`100%`)** `.env.example` settings. Date-freeze verified at current wall clock, `2026-12-23T12:00:00Z`, and `2027-01-15T12:00:00Z`. |
+| **Verification Scope Note** | Live external API, Gemini, Telegram, and Discord smoke/remediation runs are documented in [`docs/PHASE2_TEST_REPORT.md`](PHASE2_TEST_REPORT.md), [`docs/PHASE3_TEST_REPORT.md`](PHASE3_TEST_REPORT.md), and [`docs/PROGRESS.md`](PROGRESS.md). Full 30–50 item live AI evaluation and SUS usability study are marked **`To be verified in Phase 5 evaluation`**. |
+
+### Revision History
+
+| Version | Date / Milestone | Author | Summary of Changes |
+| :--- | :--- | :--- | :--- |
+| **v1** | Proposal *(external academic submission prior to repository creation; summarized in `AGENTS.md` / `docs/AGENT_RULES.md`)* | M G C M Fernando | Initial FreePlay project proposal for TICT3153 / ICT Expo 5.0: multi-store free PC game aggregation, Gemini AI summaries and Q&A, Web Portal, Admin Dashboard, Telegram/Discord bots, and optional Meta/WhatsApp channels. |
+| **v2** | After Lecturer Feedback *(external academic revision; constraints codified in `AGENTS.md` / `docs/AGENT_RULES.md`)* | M G C M Fernando | Hardened compliance and scope after lecturer feedback: strict official-API-only policy (zero web scraping, zero unofficial WhatsApp libraries), mandatory GamerPower active-link attribution and CheapShark redirect compliance, Meta Graph API v21.0 and WhatsApp Business Cloud API deferred behind optional feature flags, single-worker SQLite/MySQL-ready backend, and measurable Phase 5 AI and SUS evaluation plan. |
+| **1.0** | `2026-12-27` | M G C M Fernando | Final SRS v1.0 aligned with the real Phase 0–4 system (`backend/`, `frontend/`, `scripts/`): document control and glossary, standardized 4-value statuses, complete portal/admin/demo/ranking/stale-offer/dedup/security/privacy/compliance/transparency/fallback requirements, measurable NFRs with real Phase 2–4 numbers and Phase 5 evaluation markers, updated Mermaid diagrams, sequential numbering, full traceability matrix, and Out of Scope and Future Work section. |
+
+### Glossary
+
+| Term / Acronym | Plain-English Definition |
+| :--- | :--- |
+| **API** | Application Programming Interface — structured HTTP/JSON interface exposed by an external service or FreePlay backend. |
+| **ASGI** | Asynchronous Server Gateway Interface used by `uvicorn` to serve FastAPI. |
+| **CORS** | Cross-Origin Resource Sharing — browser security policy restricting which web origins may call the API (`CORS_ORIGINS`). |
+| **CSP** | Content Security Policy — HTTP response header (`PORTAL_CSP`) restricting script, style, image, font, and connection origins to prevent XSS. |
+| **DEMO_MODE** | Offline showcase/study mode (`DEMO_MODE=true`) backed by fictional `backend/freeplay_demo.db`, forcing scheduler/ingestion/enrichment OFF and blocking live sends (`409`) unless `DEMO_ALLOW_LIVE_SEND=true`. |
+| **DM** | Direct Message — private 1-to-1 chat with the Telegram bot. |
+| **Dry-Run Preview** | Side-effect-free `POST /api/admin/broadcast` (`dry_run=true`) mode executed by `preview_broadcast()` with `0` sends, `0` DB writes, and `0` Gemini calls. |
+| **ERD** | Entity-Relationship Diagram depicting database tables, keys, and relationships. |
+| **Flood Guard** | Broadcast rate-protection controls limiting automated sweeps to recent offers (`BROADCAST_MAX_AGE_HOURS=48`), `BROADCAST_MAX_PER_SWEEP=5`, oldest-first order, and `BROADCAST_SEND_DELAY_SECONDS=3.0` pacing. |
+| **Giveaway / Free-to-Keep Offer** | Limited-time promotion letting PC gamers claim a game, key, DLC, early access, playtest, or trial for `$0` from a legitimate storefront. |
+| **Grounded Q&A** | Question-answering service (`GroundedQA`) constrained strictly to stored database metadata; replies with `NOT_IN_METADATA_TEMPLATE` when facts are absent. |
+| **JWT** | JSON Web Token (`HS256` via `PyJWT`) authenticating requests to protected `/api/admin/*` endpoints. |
+| **Normalization & Cross-Source Dedup** | Canonicalizing titles, store slugs, URLs, and UTC timestamps so duplicate offers across GamerPower API, CheapShark, and RSS merge idempotently without re-broadcasting. |
+| **Offer Category & Rank Order** | Deterministic classification (API `type` primary + heuristic fallback) ordered on list/query surfaces strictly by `OFFER_RANK_ORDER` (no hard-coded numeric ranks). |
+| **Official API / Permitted Feed** | Authorized public data source: GamerPower API, CheapShark API, and configurable official RSS/Atom feeds via `feedparser` (zero HTML scraping). |
+| **ORM** | Object-Relational Mapping (`SQLAlchemy 2.x`) providing parameterized database access. |
+| **PII** | Personally Identifiable Information (emails, phone numbers, personal names) — excluded from subscriber storage and Gemini payloads. |
+| **PTB** | `python-telegram-bot` (`v22.8`, async) official Telegram Bot API library. |
+| **Reconciliation Snapshot** | Complete active-offer snapshot (`reconcile.source_snapshot` in `audit_logs`) captured per poll for stale-offer detection, `end_date` backfill, RSS confirmation, API `type`, and UTC `published_date`. |
+| **REST** | Representational State Transfer HTTP/JSON API style. |
+| **RPM / RPD** | Requests Per Minute / Requests Per Day — Google Gemini free-tier quota limits enforced by `GeminiRpmLimiter`. |
+| **RSS** | Really Simple Syndication / Atom XML feed parsed with `feedparser`. |
+| **RTL** | React Testing Library used with Vitest (`jsdom`) for frontend component and page tests. |
+| **SDK** | Software Development Kit (`google-genai` for Google Gemini). |
+| **SPA** | Single-Page Application (`frontend/dist`) served by FastAPI via `/assets` and a `404` HTML-only extensionless fallback. |
+| **SRS** | Software Requirements Specification — this document. |
+| **SUS** | System Usability Scale — standard 10-question usability score (`0`–`100`; target `>= 75`). |
+| **Three-Tier Disclaimer** | Truthful footer strings distinguishing real AI outputs (`AI_DISCLAIMER`), deterministic store-data templates (`TEMPLATE_DISCLAIMER`), and guardrail/feedback refusals (`REFUSAL_DISCLAIMER`). |
+| **ToS** | Terms of Service governing external APIs, storefronts, and messaging platforms. |
+| **UTC** | Coordinated Universal Time — canonical timezone stored and compared internally (`UTCDateTime`). |
+| **VisibilityContext** | Single shared read-time eligibility evaluator hiding inactive, expired, merged-duplicate, `non_game`, unconfirmed RSS, and past-date suspect rows across API, portal, bots, Q&A, and broadcasts. |
 
 ### Implementation Status Legend
 
@@ -26,169 +75,149 @@
 ## 1. Introduction
 
 ### 1.1 Purpose
-This Software Requirements Specification (SRS) defines the verifiable functional, non-functional, external interface, data, and compliance requirements for **FreePlay**. It establishes a single source of truth grounded strictly in the implemented backend codebase (`backend/app/`, `scripts/`) and project governance rules (`AGENTS.md`, `docs/AGENT_RULES.md`, `docs/PROGRESS.md`), distinguishing implemented capabilities from `Planned, Phase 4`, `Planned, Phase 5`, and `Planned, Phase 6` work for academic assessment and ICT Expo 5.0 defence.
+This Software Requirements Specification (SRS) defines the verifiable functional, non-functional, external interface, data, and compliance requirements for **FreePlay**. It establishes a single source of truth grounded strictly in the real implemented codebase (`backend/app/`, `frontend/src/`, `scripts/`) and project governance rules (`AGENTS.md`, `docs/AGENT_RULES.md`, `docs/PROGRESS.md`), distinguishing implemented Phase 0–4 capabilities from Phase 5 evaluation targets and deferred or out-of-scope items for academic assessment and ICT Expo 5.0 defence.
 
 ### 1.2 Scope
-FreePlay aggregates limited-time free PC game giveaways exclusively from official and permitted APIs/feeds (GamerPower public API, CheapShark public API, and configurable official RSS feeds), normalizes and deduplicates records idempotently into a relational database, enriches giveaways using Google Gemini AI (with deterministic template fallbacks when AI is unconfigured, rate-limited, or unavailable), and distributes alerts and grounded Q&A across messaging channels (Telegram and Discord) and REST APIs. A React + Vite + Tailwind Web Portal and Admin Dashboard are **Planned, Phase 4**, and Meta/WhatsApp Cloud API extensions are **Planned, Phase 6**.
+FreePlay aggregates limited-time free PC game giveaways exclusively from official and permitted APIs/feeds (GamerPower public API, CheapShark public API, and configurable official RSS feeds), normalizes, deduplicates, reconciles, and ranks records idempotently in a relational database, enriches giveaways using Google Gemini AI (with deterministic template fallbacks when AI is unconfigured, rate-limited, or unavailable), and distributes alerts, browsable listings, and grounded Q&A across a **React + Vite + Tailwind CSS Web Portal**, a **JWT-protected Admin Dashboard**, **Telegram**, **Discord**, and **FastAPI REST APIs**, with an isolated offline **`DEMO_MODE`** for evaluators and usability studies. Optional Meta Graph API v21.0 and WhatsApp Business Cloud API channels are **Deferred (optional, outside delivered scope)**.
 
-### 1.3 Definitions, Acronyms, and Abbreviations
+### 1.3 References
+1. Repository Governance & Rules: `AGENTS.md`, [`docs/AGENT_RULES.md`](AGENT_RULES.md)
+2. Project Progress & Decisions Log: [`docs/PROGRESS.md`](PROGRESS.md)
+3. Software Process Model: [`docs/PROCESS_MODEL.md`](PROCESS_MODEL.md)
+4. Frontend Architecture & Security Guide: [`docs/FRONTEND.md`](FRONTEND.md)
+5. Phase 2 AI Verification Report: [`docs/PHASE2_TEST_REPORT.md`](PHASE2_TEST_REPORT.md)
+6. Phase 3 Verification & Test Report: [`docs/PHASE3_TEST_REPORT.md`](PHASE3_TEST_REPORT.md)
+7. Repository Setup & Operational Guide: [`README.md`](../README.md)
+8. ISO/IEC/IEEE 29148:2018 — Systems and software engineering — Life cycle processes — Requirements engineering
+9. GamerPower Public API Documentation: https://www.gamerpower.com/api-read
+10. CheapShark API Documentation: https://apidocs.cheapshark.com/
+11. Google Gemini API (`google-genai` Python SDK)
+12. Telegram Bot API (`python-telegram-bot` v22.8)
+13. Discord API (`discord.py` v2.7.1)
+14. Meta Graph API v21.0 & WhatsApp Business Cloud API *(Deferred — optional, outside delivered scope)*
 
-| Term / Acronym | Definition |
-| :--- | :--- |
-| **API** | Application Programming Interface |
-| **ASGI** | Asynchronous Server Gateway Interface (`uvicorn`) |
-| **CORS** | Cross-Origin Resource Sharing |
-| **Dedup** | Cross-source giveaway deduplication (`claim_url_hash` and `(store, normalized_title)`) |
-| **DM** | Direct Message (private 1-to-1 chat with the Telegram bot) |
-| **EGS** | Epic Games Store (canonical slug `epic`) |
-| **ERD** | Entity-Relationship Diagram |
-| **HTML** | HyperText Markup Language (`ParseMode.HTML` in Telegram) |
-| **JWT** | JSON Web Token (`HS256` via `PyJWT`) |
-| **MVP** | Minimum Viable Product |
-| **ORM** | Object-Relational Mapping (`SQLAlchemy 2.x`) |
-| **PII** | Personally Identifiable Information (emails, phone numbers, personal names) |
-| **PTB** | `python-telegram-bot` (`v22.8`, async) |
-| **Q&A** | Grounded Question and Answer service (`GroundedQA`) |
-| **REST** | Representational State Transfer HTTP/JSON API |
-| **RPD / RPM** | Requests Per Day / Requests Per Minute (Gemini free-tier quota metrics) |
-| **RSS** | Really Simple Syndication / Atom feed (`feedparser`) |
-| **SDK** | Software Development Kit (`google-genai`) |
-| **SRS** | Software Requirements Specification |
-| **SUS** | System Usability Scale (`10`-question usability instrument) |
-| **ToS** | Terms of Service |
-| **UTC** | Coordinated Universal Time |
-| **ZWJ / ZWSP** | Zero-Width Joiner (`\u200d`) / Zero-Width Space (`\u200b`) |
-
-### 1.4 References
-1. Repository Governance & Rules: `AGENTS.md`, `docs/AGENT_RULES.md`
-2. Project Progress & Decisions Log: `docs/PROGRESS.md`
-3. Phase 2 AI Verification Report: [`docs/PHASE2_TEST_REPORT.md`](PHASE2_TEST_REPORT.md)
-4. Phase 3 Verification & Test Report: [`docs/PHASE3_TEST_REPORT.md`](PHASE3_TEST_REPORT.md)
-5. Repository Setup & Operational Guide: `README.md`
-5. ISO/IEC/IEEE 29148:2018 — Systems and software engineering — Life cycle processes — Requirements engineering
-6. GamerPower Public API Documentation: `https://www.gamerpower.com/api-read`
-7. CheapShark API Documentation: `https://apidocs.cheapshark.com/`
-8. Google Gemini API (`google-genai` Python SDK)
-9. Telegram Bot API (`python-telegram-bot` v22.8)
-10. Discord API (`discord.py` v2.7.1)
-11. Meta Graph API v21.0 & WhatsApp Business Cloud API (**Planned, Phase 6**)
-
-### 1.5 Overview
-Section 2 describes the system perspective, user classes, operating environment, constraints, and assumptions. Section 3 details all external interfaces. Sections 4 and 5 specify numbered functional (`FR-001`–`FR-054`) and non-functional (`NFR-001`–`NFR-013`) requirements. Section 6 records out-of-scope exclusions. Section 7 provides the full Requirements Traceability Matrix, and Section 8 documents the AI Evaluation Plan and Legal/Ethical considerations.
+### 1.4 Document Overview
+Section 2 describes the product perspective, user classes, operating environment, constraints, and assumptions. Section 3 details all external interfaces (official APIs, messaging bots, REST API, and React Web UI). Section 4 specifies numbered functional requirements. Section 5 specifies measurable non-functional requirements with verified metrics and Phase 5 evaluation markers. Section 6 provides the full Requirements Traceability Matrix. Section 7 documents the AI Evaluation Plan and Legal/Ethical compliance. Section 8 defines Out of Scope exclusions and Future Work.
 
 ---
 
 ## 2. Overall Description
 
 ### 2.1 Product Perspective
-FreePlay is a modular, plugin-based monorepo system (`backend/`, `frontend/` [`Planned, Phase 4`], `scripts/`, `docs/`). Core responsibilities are decoupled via abstract base classes:
+FreePlay is a modular, plugin-based monorepo system (`backend/`, `frontend/`, `scripts/`, `docs/`). Core responsibilities are decoupled via abstract base classes and shared domain services:
 - **`Source` (`backend/app/ingestion/base.py`)**: Standard interface (`name`, `fetch()`) implemented by `GamerPowerSource`, `CheapSharkSource`, and `RSSSource`.
 - **`Channel` (`backend/app/channels/base.py`)**: Standard interface (`name`, `enabled`, `send_alert()`, `healthcheck()`, `start()`, `stop()`) implemented by `TelegramChannel` and `DiscordChannel` and coordinated by `ChannelManager` (`backend/app/channels/manager.py`).
-- **In-Process Lifecycle (`backend/app/main.py`)**: FastAPI `lifespan` initializes the database (`init_db`), starts enabled channels (`ChannelManager.start_all`), and starts `APScheduler` (`AsyncIOScheduler`) for periodic polling, expiration, and broadcasting inside a single ASGI process.
+- **Shared Core Services (`backend/app/core/`)**: `VisibilityContext` (`visibility.py`), offer classification and ranking (`ranking.py`), backend-only display formatting (`display.py`), Argon2id/JWT auth (`security.py`), rate limiting (`rate_limit.py`), and secret-redacting logging (`logging.py`).
+- **In-Process Lifecycle (`backend/app/main.py`)**: FastAPI `lifespan` runs the startup `JWT_SECRET_KEY` placeholder guard (outside `DEMO_MODE=true`), initializes the database (`init_db`), starts enabled channels (`ChannelManager.start_all`), and starts `APScheduler` (`AsyncIOScheduler`, UTC) with **4 scheduled jobs**: `ingestion_poll` (`30 min`), `game_expiry` (`15 min`), `game_enrichment` (`10 min`, batch `3`), and `game_broadcast` (`5 min` + post-insert trigger).
+- **Single-Origin Web Portal Serving & Offline Demo (`backend/app/main.py`, `scripts/run_demo.ps1`)**: When `SERVE_FRONTEND=true` and `frontend/dist/index.html` exists, FastAPI mounts `/assets` and serves `frontend/dist` through a scoped `404` HTML-only extensionless fallback alongside strict `PORTAL_CSP` and HTTP security headers. `DEMO_MODE=true` forces scheduler, ingestion, reconciliation, and enrichment jobs OFF against separate fictional SQLite database `backend/freeplay_demo.db`.
 
 See [`docs/diagrams/02_system_architecture.md`](diagrams/02_system_architecture.md) for the full component diagram.
 
 ### 2.2 Product Functions Summary
-- **Implemented (Phases 0–3):**
-  - Concurrent official giveaway ingestion (GamerPower, CheapShark, configurable RSS), normalization, and cross-source deduplication.
-  - Scheduled ingestion (`30 min`), expiration (`15 min`), and broadcast (`5 min` + post-insert trigger) jobs.
-  - Gemini Flash structured-JSON summarization (`GameSummaryOutput`) and metadata-grounded Q&A (`QAAnswerOutput`) with guardrails, three-tier disclaimers, free-tier RPM/cooldown protection, and deterministic template fallback.
-  - Multi-channel alert broadcasting to Telegram channels and Discord channels/webhooks with fault isolation, bounded retries, flood guards, and idempotent `BroadcastLog` persistence.
-  - Interactive Telegram bot commands (`/start`, `/help`, `/latest`, `/steam`, `/epicgames`, `/gog`, `/subscribe`, `/unsubscribe`) and private-DM Q&A, plus Discord slash commands (`/ask`, `/latest`, `/steam`, `/epicgames`, `/gog`, `/help`, `/subscribe`, `/unsubscribe`).
-  - Thresholded, cooldown-protected Telegram admin failure alerts (`AdminAlertService`), public REST routes (`/health`, `/api/health`, `/api/games`, `/api/games/{game_id}`, `/api/chat`), and JWT-protected `GET /api/admin/channels/health`.
-- **Planned, Phase 4:** React + Vite + Tailwind public Web Portal, Admin Dashboard, and admin REST endpoints (`POST /api/admin/login`, `POST /api/admin/broadcast`, broadcast history, audit/error logs, ingestion/dedup stats).
-- **Planned, Phase 5:** Full 30–50 item manual store-page live AI evaluation (`docs/AI_EVALUATION.md`), SUS usability evaluation (`docs/USABILITY.md`), `scripts/seed_demo.py`, and final consolidated test report (`docs/TEST_REPORT.md`).
-- **Planned, Phase 6:** Optional Meta Graph API v21.0 (Facebook Page + Instagram Business) and WhatsApp Business Cloud API channels behind feature flags.
+- **Implemented (Phases 0–4):**
+  - Concurrent official giveaway ingestion (GamerPower single `?platform=pc` fetch + complete snapshot, CheapShark `upperPrice=0`, configurable RSS), normalization, and cross-source deduplication (`scripts/dedup_existing.py`).
+  - Complete-snapshot stale-offer reconciliation (2-miss scheduler rule, `>30%` AND `>10` circuit-breaker, `end_date` backfill, RSS API-confirmation rule, `scripts/expire_stale.py`) and one shared `VisibilityContext`.
+  - Offer classification (API `type` primary + active sibling title inheritance + heuristic fallback) and configurable `OFFER_RANK_ORDER` list ranking (`scripts/cleanup_non_games.py`, `scripts/explain_ranking.py`).
+  - Gemini Flash structured-JSON summarization (`GameSummaryOutput`, `end_date`-only guardrail, `scripts/resummarize.py`), standalone `run_enrichment_job` (`10 min`, batch `3`), targeted per-game pre-broadcast enrichment (`10.0s`), and metadata-grounded Q&A (`QAAnswerOutput`) with guardrails, three-tier disclaimers, free-tier RPM/cooldown protection, and deterministic template fallback.
+  - Multi-channel alert broadcasting to Telegram and Discord with fault isolation, bounded retries, flood guards, `BroadcastLog` idempotency, and thresholded Telegram admin failure alerts (`AdminAlertService`).
+  - Interactive Telegram commands (`/start`, `/help`, `/latest`, `/steam`, `/epicgames`, `/gog`, `/subscribe`, `/unsubscribe`) + private DM Q&A, and Discord slash commands (`/ask`, `/latest`, `/steam`, `/epicgames`, `/gog`, `/help`, `/subscribe`, `/unsubscribe`).
+  - Public React + Vite + Tailwind Web Portal (`HomePage`, category tabs, store chips, debounced search, sort, `"How we sort"` popover, facet counts, guided empty states, `GameCard` with 4-line clamp toggle and `CountdownTimer`, `"Load more"` pagination, visibility-aware `120s` background refresh, `Footer`, and embedded `ChatWidget` with slash-command/shortcut parity and exact `claim_urls`-only `"Claim link"` anchors).
+  - Protected Admin Dashboard (`AdminLoginPage` with Argon2id/JWT/rate-limit/`noindex`, `RequireAdmin` 3-state guard with `401` auto-logout, `StatusPanel`, paginated `BroadcastLogTable`, and `BroadcastNowPanel` with read-only dry-run preview, confirmation dialog, audited override `<= 25`, and concurrent `409` lock), plus `scripts/make_admin_hash.py`.
+  - Offline `DEMO_MODE` (`scripts/seed_demo.py`, 6 self-hosted SVGs in `frontend/public/demo-images/`, `scripts/run_demo.ps1`, `--soonest-hours` default `12.0`, printed Answer Key, `DEMO_ALLOW_LIVE_SEND` max-3 cap).
+- **Phase 5 Evaluation (Planned Measurement Only):** 30–50 item manual store-page live AI evaluation (`docs/AI_EVALUATION.md`), SUS usability study (`docs/USABILITY.md` using tag `portal-v1`), and final consolidated test report (`docs/TEST_REPORT.md`).
+- **Deferred / Not Implemented (Outside Delivered Scope):** Meta Graph API v21.0 and WhatsApp Business Cloud API (`Deferred`), Slice 6 P3 Admin Audit/Stats UI (`Deferred`), email admin alerts (`Not implemented`), live hardware-specification extraction (`Not implemented`), and per-user DM push alerts (future work).
 
 ### 2.3 User Classes and Characteristics
 
 | User Class | Description | Primary Interfaces Used | Authentication |
 | :--- | :--- | :--- | :--- |
-| **Gamer** | Budget-conscious PC gamer (e.g., university student) looking for free-to-keep giveaways and quick game/expiry/spec answers. | Telegram DM Q&A and bot commands; Discord `/ask`, `/latest`, `/steam`, `/epicgames`, `/gog`, and `/help`; `GET /api/games`, `POST /api/chat`; Web Portal (`Planned, Phase 4`). | None (public, rate-limited on Q&A). |
-| **Community Follower** | Member of the FreePlay Telegram channel (`TELEGRAM_CHANNEL_ID`) or Discord server alert channel (`DISCORD_CHANNEL_ID`) receiving automated alerts and managing store preferences. | Telegram channel & `/subscribe` / `/unsubscribe`; Discord alert channel & `/subscribe` / `/unsubscribe`. | Platform chat/user ID only (no FreePlay account). |
-| **Admin** | System operator maintaining `.env` configuration, monitoring channel/source health, responding to Telegram error alerts, and executing evaluation/ops scripts. | `backend/.env`, `GET /api/admin/channels/health`, `TELEGRAM_ADMIN_CHAT_ID` alerts, `scripts/*.py`; Admin Dashboard & login/broadcast APIs (`Planned, Phase 4`). | Argon2id password hash + HS256 Bearer JWT (`get_current_admin`). |
+| **Gamer** | Budget-conscious PC gamer (e.g., university student) discovering free-to-keep giveaways and asking grounded game/expiry/category questions. | Web Portal (`/`), embedded `ChatWidget`, Telegram DM Q&A and bot commands, Discord slash commands (`/ask`, `/latest`, `/steam`, `/epicgames`, `/gog`, `/help`), `GET /api/games`, `GET /api/games/facets`, `POST /api/chat`. | None (public; rate-limited on `POST /api/chat` and bot Q&A). |
+| **Community Follower** | Member of the FreePlay Telegram channel (`TELEGRAM_CHANNEL_ID`) or Discord alert channel (`DISCORD_CHANNEL_ID`) receiving automated alerts and storing store preferences. | Telegram channel & `/subscribe` / `/unsubscribe`; Discord alert channel & `/subscribe` / `/unsubscribe`. | Platform chat/user ID only (no FreePlay account or PII). |
+| **Admin / Evaluator** | System operator managing `.env` config, reviewing channel health & broadcast history, running dry-run/confirmed manual broadcasts, responding to Telegram error alerts, or running `run_demo.ps1` / ops scripts. | `/admin/login`, `/admin` (`StatusPanel`, `BroadcastLogTable`, `BroadcastNowPanel`), `POST /api/admin/*`, `GET /api/admin/*`, `TELEGRAM_ADMIN_CHAT_ID` alerts, `scripts/*.py`, `scripts/run_demo.ps1`. | Argon2id password hash + HS256 Bearer JWT (`sessionStorage`, `RequireAdmin`, `get_current_admin`). |
 
 ### 2.4 Operating Environment
-- **Target OS:** Windows (primary development and evaluation environment using Windows PowerShell; clean-machine setup documented in `README.md`).
-- **Backend Runtime:** Python `3.13` (verified on Python `3.13.17`), FastAPI `0.165.1`, Uvicorn `0.55.0`, SQLAlchemy `2.1.9`, Pydantic `2.14.4`, `pydantic-settings==2.16.4`, APScheduler `3.11.3`.
-- **Database:** SQLite default (`DATABASE_URL=sqlite:///./freeplay.db`) with `check_same_thread=False`, `PRAGMA foreign_keys=ON`, and `UTCDateTime` TypeDecorator; MySQL-ready via `DATABASE_URL` (requires installing `PyMySQL`, not currently in `backend/requirements.txt`).
-- **Frontend (`Planned, Phase 4`):** React + Vite + Tailwind CSS executing in standard desktop and mobile web browsers against the FastAPI REST API (`CORS_ORIGINS` allowlist).
+- **Target OS:** Windows (primary development, demo, and evaluation environment using Windows PowerShell; clean-machine setup documented in [`README.md`](../README.md)).
+- **Backend Runtime:** Python `3.13` (verified on Python `3.13.17`), FastAPI `0.165.1`, Uvicorn `0.55.0`, SQLAlchemy `2.1.9`, Pydantic `2.14.4`, `pydantic-settings==2.16.4`, APScheduler `3.11.3`, `google-genai==3.7.0`, `python-telegram-bot==22.8`, `discord.py==2.7.1`, `aiohttp==3.14.5`, `pwdlib[argon2]==0.4.2`, `PyJWT==2.15.1`.
+- **Database:** SQLite default (`DATABASE_URL=sqlite:///./freeplay.db`; demo `sqlite:///./freeplay_demo.db`) with `check_same_thread=False`, `PRAGMA foreign_keys=ON`, and `UTCDateTime` TypeDecorator. **MySQL status:** `design-ready, SQLite is the tested database` (switchable via `DATABASE_URL`; `PyMySQL` is not installed or tested).
+- **Frontend Runtime (`frontend/`):** Node.js `>= 22.12.0` (verified on `v24.19.0` / `npm 11.17.0`), React `19.3.1`, React DOM `19.3.1`, React Router DOM `7.18.8`, TypeScript `6.0.3`, Vite `8.4.5`, Tailwind CSS `4.3.5`, `lucide-react` `1.94.0`, ESLint `10.17.0`, Prettier `3.10.3`, Vitest `5.1.2`, `jsdom` `31.3.0`, React Testing Library (`@testing-library/react` `16.3.3`), running in standard desktop and mobile browsers.
 
 ### 2.5 Design and Implementation Constraints
-1. **Official Data Sources Only & Zero Scraping:** Data ingestion is restricted strictly to GamerPower public API, CheapShark public API, and configurable official RSS feeds (`feedparser`). HTML scraping (`BeautifulSoup`, `Selenium`, `Playwright`, `Puppeteer`, `Cheerio`, `Scrapy`) and unofficial WhatsApp emulators (`@whiskeysockets/baileys`, `whatsapp-web.js`) are strictly prohibited.
-2. **Fixed Pinned Stack:** Exact dependency pins in `backend/requirements.txt` and `backend/requirements.lock` (including `opentelemetry-api==1.45.3` to prevent `fastapi.telemetry._asgi` breakage in `1.46.0`, `audioop-lts==0.2.2` for `discord.py` on Python `3.13`, and `aiohttp==3.14.5`). Dev-only tools (`ruff==0.17.6`, `pytest-cov==7.1.0`, `freezegun==1.5.5`) live separately in `backend/requirements-dev.txt`.
-3. **Gemini Free-Tier Quota Constraints:** `GEMINI_MODEL` must be loaded from `.env` (default `gemini-3.5-flash-lite` for 15 RPM / 500 RPD free-tier quota vs. 5 RPM / 20 RPD on `gemini-3.8-flash`). Enforced by `GeminiRpmLimiter` (`GEMINI_MAX_RPM=12`, `GEMINI_SUMMARY_RESERVED_RPM=3`), `429` cooldown circuit-breaker (`60s` minute / `600s` daily), and DB-backed summary reuse (`Game.ai_is_fallback=False`).
-4. **Single Uvicorn Worker Constraint:** FreePlay must run as a **single Uvicorn worker** (never `--workers > 1` or `--reload` with live bots) because `GeminiRpmLimiter`, `429` cooldown state, `SlidingWindowRateLimiter`, `AdminAlertService` failure counters, `BroadcastDispatcher._lock`, `APScheduler`, and Telegram long-polling run in-process (two Telegram pollers cause `409 Conflict`).
-5. **Sequential SQLite Fan-Out:** `BroadcastDispatcher` delivers each game sequentially across channels rather than firing concurrent DB writes across channels, avoiding SQLite write-lock contention and preserving `BROADCAST_SEND_DELAY_SECONDS=3.0` pacing.
-6. **Outbound Alert & AI URL Policy:** AI outputs may emit **only** the stored `claim_url`. Channel alerts and game lists may emit **only** each game's stored `claim_url` plus formatter-owned static links/pointers: `https://www.gamerpower.com` (for `source == "gamerpower"` or `source == "rss"` originating from a `gamerpower.com` host), the config-derived `FreePlay Alerts` Telegram channel URL (`https://t.me/...`), and Discord's config-derived `<#DISCORD_CHANNEL_ID>` channel pointer (strictly numeric `DISCORD_CHANNEL_ID`; untrusted `<#ID>` mentions are neutralized). CheapShark deals must always use `https://www.cheapshark.com/redirect?dealID=...` with no custom affiliate links.
+1. **Official Data Sources Only & Zero Scraping:** Ingestion is restricted strictly to GamerPower public API, CheapShark public API, and configurable official RSS feeds (`feedparser`). HTML scraping (`BeautifulSoup`, `Selenium`, `Playwright`, `Puppeteer`, `Cheerio`, `Scrapy`) and unofficial WhatsApp emulators (`@whiskeysockets/baileys`, `whatsapp-web.js`) are strictly prohibited.
+2. **Exact Pinned Dependencies:** Every dependency is pinned exactly in `backend/requirements.txt`, `backend/requirements.lock`, `backend/requirements-dev.txt`, `frontend/package.json` (no `^`/`~`), and `frontend/package-lock.json` (incl. `opentelemetry-api==1.45.3` to prevent `fastapi.telemetry._asgi` breakage in `1.46.0` and `audioop-lts==0.2.2` for `discord.py` on Python `3.13`). Zero browser-automation libraries are installed.
+3. **Startup JWT Guard, CSP & Security Headers:** Outside `DEMO_MODE=true`, FastAPI refuses to boot with an empty or default placeholder `JWT_SECRET_KEY`. Responses attach `PORTAL_CSP` (`default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https:; ...`; omitted only on local non-production `/docs` and `/redoc`), `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY`, and `Permissions-Policy`. React forbids `dangerouslySetInnerHTML` and inline `style={{}}`.
+4. **Gemini Free-Tier Quota Constraints:** `GEMINI_MODEL` is loaded strictly from `.env` (default `gemini-3.5-flash-lite` for 15 RPM / 500 RPD free-tier quota vs. 5 RPM / 20 RPD on `gemini-3.8-flash`), enforced by `GeminiRpmLimiter` (`GEMINI_MAX_RPM=12`, `GEMINI_SUMMARY_RESERVED_RPM=3`), `429` cooldown circuit-breaker (`60s` minute / `600s` daily), and DB-backed summary reuse (`Game.ai_is_fallback=False`).
+5. **Single Uvicorn Worker Constraint:** FreePlay runs as a **single Uvicorn worker** (never `--workers > 1` or `--reload` with live bots) because `GeminiRpmLimiter`, `429` cooldown state, `SlidingWindowRateLimiter` (chat and admin login), `AdminAlertService` counters, `BroadcastDispatcher._lock`, `APScheduler`, and Telegram long-polling reside in-process.
+6. **Sequential SQLite Fan-Out:** `BroadcastDispatcher` delivers each game sequentially across channels to avoid SQLite write-lock contention and preserve `BROADCAST_SEND_DELAY_SECONDS=3.0` pacing.
+7. **Outbound Alert, Chat & AI URL Policy:** AI outputs emit **only** stored `claim_url`. Channel alerts and game lists emit **only** each game's stored `claim_url` plus formatter-owned static links/pointers (`https://www.gamerpower.com` for `gamerpower` API or `gamerpower.com` RSS items, config-derived `FreePlay Alerts` Telegram link, and strictly numeric Discord `<#DISCORD_CHANNEL_ID>` pointer with untrusted `<#ID>` mentions neutralized). The Web Portal `ChatWidget` linkifies **only** exact validated HTTPS URLs returned in `ChatResponse.claim_urls`. CheapShark deals always use `https://www.cheapshark.com/redirect?dealID=...`.
 
 ### 2.6 Assumptions and Dependencies
-- External APIs (GamerPower, CheapShark, configured RSS feeds, Google Gemini, Telegram Bot API, Discord API) maintain their documented HTTP contracts and availability; transient outages are handled via fault isolation, retries, and fallback templates.
-- The backend must boot and serve core APIs cleanly even when `GEMINI_API_KEY`, `TELEGRAM_BOT_TOKEN`, `DISCORD_BOT_TOKEN`, or `DISCORD_WEBHOOK_URL` are unset.
-- Internet connectivity is required for live polling, Gemini inference, and live Telegram/Discord delivery; all `372` automated unit/integration tests run completely offline using `respx`, deterministic fakes, and clock-independent relative dates (verified at today, `2026-12-23`, and `2027-01-15`).
-- `scripts/seed_demo.py` (referenced in `docs/AGENT_RULES.md`) is not yet present in `scripts/` (`Planned, Phase 5`).
+- External APIs (GamerPower, CheapShark, RSS feeds, Google Gemini, Telegram Bot API, Discord API) maintain their documented HTTP contracts; transient outages are handled via fault isolation, bounded retries, circuit-breakers, and deterministic templates.
+- The system boots and serves REST APIs and the Web Portal cleanly with `GEMINI_API_KEY`, `TELEGRAM_BOT_TOKEN`, `DISCORD_BOT_TOKEN`, and `DISCORD_WEBHOOK_URL` unset.
+- Internet connectivity is required for live polling, Gemini inference, and live Telegram/Discord sends; all `424` backend pytest tests and `32` frontend Vitest tests run completely offline using mocks/fakes and clock-independent relative dates (date-freeze verified at current wall clock, `2026-12-23T12:00:00Z`, and `2027-01-15T12:00:00Z`).
+- `scripts/seed_demo.py` and `scripts/run_demo.ps1` operate strictly on separate fictional `backend/freeplay_demo.db` (`seed_demo.py` hard-refuses `freeplay.db`).
 
 ---
 
 ## 3. External Interface Requirements
 
 ### 3.1 GamerPower Public API (`backend/app/ingestion/gamerpower.py`)
-- **Endpoint & Parameters:**
-  - Ingested giveaways: `GET {GAMERPOWER_BASE_URL}/giveaways?platform=pc&type=game` (default base `https://www.gamerpower.com/api`).
-  - Complete reconciliation snapshot: `GET {GAMERPOWER_BASE_URL}/giveaways?platform=pc` (capturing all active PC giveaway types including `Game`, `DLC`, `Loot`, and `Beta` into `last_active_snapshot` for stale-offer reconciliation, RSS confirmation, and missing `end_date` enrichment without ingesting unrequested `DLC`/`Loot`/`Beta` rows into `games`).
+- **Single-Call Endpoint & Parameters:** Each poll executes one request `GET {GAMERPOWER_BASE_URL}/giveaways?platform=pc` (default base `https://www.gamerpower.com/api`). It builds a complete `SourceActiveSnapshot` covering **all** active PC giveaway types (`Game`, `DLC`, `Early Access`, `Beta`, `Loot`, `Other`) for stale-offer reconciliation, RSS API-confirmation, `end_date` backfill, API `type` classification, and UTC-normalized `published_date` capture (`America/New_York` -> UTC), while `_parse_entry()` filters out `_EXCLUDED_TYPES = {"dlc", "loot", "in-game loot", "beta", "other"}` so unrequested types are not inserted into `games`.
 - **Headers & Timeout:** Custom `User-Agent` (`FreePlay/1.0 (+University-of-Vavuniya-TICT3153; Official-API-Client)`), `HTTP_TIMEOUT_SECONDS=10.0`.
-- **Response Handling:** HTTP `201` or `{"status": 0}` returns an empty list `[]`. Only entries with `status == "Active"` (when provided) and `type` not in `{"dlc", "loot", "in-game loot", "beta"}` are parsed for `type=game` ingestion (while `?platform=pc` retains all active types in `SourceActiveSnapshot`). Combines `description` and `instructions`, extracts `open_giveaway_url` (falling back to `gamerpower_url`), `image` (or `thumbnail`), `worth`, `platforms`, and `end_date` (or `expiration_date`). Sets `source_attribution = "GamerPower (https://www.gamerpower.com)"`.
+- **Response Handling:** HTTP `201` or `{"status": 0}` yields `[]` and an empty snapshot (`active_count=0`). Only entries with `status == "Active"` (when provided) pass snapshot/ingestion checks. Combines `description` and `instructions`, extracts `open_giveaway_url` (falling back to `gamerpower_url`), `image` (or `thumbnail`), `worth`, `platforms`, `end_date` (or `expiration_date`), and `published_date`. Sets `source_attribution = "GamerPower (https://www.gamerpower.com)"`.
 - **Errors:** Non-2xx (except `201`), timeouts, network errors, and malformed JSON raise `SourceFetchError` (`retryable=True` for timeouts, network errors, HTTP `429`, and `>= 500`).
 
 ### 3.2 CheapShark Public API (`backend/app/ingestion/cheapshark.py`)
-- **Endpoints & Parameters:**
-  - `GET {CHEAPSHARK_BASE_URL}/deals?upperPrice=0&onSale=1&pageSize=60` (default base `https://www.cheapshark.com/api/1.0`).
-  - Lazy store metadata lookup `GET {CHEAPSHARK_BASE_URL}/stores` when an unknown `storeID` is encountered (falls back gracefully to the built-in 18-entry `CHEAPSHARK_STORE_MAP` if `/stores` fails).
-- **Filtering & Attribution:** Strictly keeps deals with finite `salePrice == 0.0`. Constructs `claim_url` strictly as `https://www.cheapshark.com/redirect?dealID={dealID}`. Computes `worth_raw` from `normalPrice > 0.0`, summarizes Steam rating and Metacritic score into `description_raw`, and sets `source_attribution = "CheapShark (https://www.cheapshark.com)"`.
+- **Endpoints & Parameters:** `GET {CHEAPSHARK_BASE_URL}/deals?upperPrice=0&onSale=1&pageSize=60` (default base `https://www.cheapshark.com/api/1.0`), plus lazy `GET {CHEAPSHARK_BASE_URL}/stores` when an unknown `storeID` appears (falls back to built-in 18-entry `CHEAPSHARK_STORE_MAP`).
+- **Filtering & Attribution:** Strictly keeps deals with finite `salePrice == 0.0`. Sets `claim_url` exclusively to `https://www.cheapshark.com/redirect?dealID={dealID}`, captures `last_active_snapshot`, computes `worth_raw` from `normalPrice > 0.0`, summarizes Steam/Metacritic ratings, and sets `source_attribution = "CheapShark (https://www.cheapshark.com)"`.
 
 ### 3.3 Official RSS/Atom Feeds (`backend/app/ingestion/rss.py`)
-- **Configuration:** Comma-separated `RSS_FEEDS` (default `https://www.gamerpower.com/rss/pc`).
-- **Protocol & Parsing:** Fetches XML via `httpx.AsyncClient` (`10.0s` timeout, custom `User-Agent`) and parses via `feedparser==6.0.14`. Strips HTML tags from summaries using stdlib `HTMLParser` (`_HTMLTextExtractor` in `normalizer.py`). Filters out DLC/loot/beta entries by tags and title regex *(note: limited-time in-game offers may appear through the RSS feed when unlabelled in RSS metadata and are confirmed + `end_date`-enriched against the complete `?platform=pc` API snapshot)*.
-- **RSS API-Confirmation Rule:** When a valid GamerPower `?platform=pc` snapshot exists for a poll, RSS items absent from it are skipped without inserting or reactivating (`ingest.skipped_unconfirmed_rss` audit log). When no valid snapshot exists (outage, HTTP `201`, or anomalous drop), new RSS items are inserted as unconfirmed and hidden by `VisibilityContext` from public lists, `/api/games`, Q&A, and broadcasts until a later valid snapshot confirms them.
-- **Fault Isolation & Attribution:** Failures on one feed do not abort remaining configured feeds (`SourceFetchError` is raised only if all feeds fail and `errors` is non-empty). Assigns `"GamerPower (https://www.gamerpower.com)"` when the feed host is `gamerpower.com` or `*.gamerpower.com`, else `RSS ({host})`.
+- **Configuration & Parsing:** Comma-separated `RSS_FEEDS` (default `https://www.gamerpower.com/rss/pc`), fetched via `httpx.AsyncClient` (`10.0s`, custom `User-Agent`) and parsed via `feedparser==6.0.14`. Strips HTML tags via stdlib `HTMLParser` (`strip_html_tags` in `normalizer.py`), filters DLC/loot/beta tags and titles, and records UTC `last_published_by_slug` (`reconcile.rss_published`).
+- **RSS API-Confirmation Rule:** When a valid GamerPower `?platform=pc` snapshot exists for the poll, RSS entries absent from it are skipped (`ingest.skipped_unconfirmed_rss`) without inserting or reactivating. During an API outage/empty/anomalous snapshot, new RSS items insert as unconfirmed and stay hidden by `VisibilityContext` until confirmed by a later valid snapshot.
+- **Fault Isolation & Attribution:** Failures on one feed do not abort siblings (`SourceFetchError` raised only if zero feeds succeed and errors occurred). Assigns `"GamerPower (https://www.gamerpower.com)"` for `gamerpower.com` / `*.gamerpower.com` hosts, else `RSS ({host})`.
 
 ### 3.4 Google Gemini API (`backend/app/ai/client.py`)
-- **SDK & Model:** Official `google-genai==3.7.0` (`from google import genai`). Model identifier is read strictly from `GEMINI_MODEL` (default `gemini-3.5-flash-lite` in `backend/.env.example`).
+- **SDK & Model:** Official `google-genai==3.7.0` (`from google import genai`). Model identifier comes strictly from `GEMINI_MODEL` (default `gemini-3.5-flash-lite` in `backend/.env.example`).
 - **Call Configuration:** `sdk.aio.models.generate_content` with `GenerateContentConfig(system_instruction=..., temperature=0.2, max_output_tokens=400|512, response_mime_type="application/json", response_json_schema=...)`.
-- **Deadlines & Quotas:** Clamps `HttpOptions.timeout` to `max(10_000, int(gemini_timeout_seconds * 1000))` (`X-Server-Timeout` minimum `10s`) with `HttpRetryOptions(attempts=1)`, while enforcing `GEMINI_TIMEOUT_SECONDS=8.0` via `asyncio.wait_for`. Protected by `GeminiRpmLimiter` and `429` cooldown circuit-breaker. Error details are secret-redacted and truncated to `200` chars.
+- **Deadlines & Quotas:** Clamps `HttpOptions.timeout` to `max(10_000, int(gemini_timeout_seconds * 1000))` (`X-Server-Timeout` minimum `10s`) with `HttpRetryOptions(attempts=1)`, while enforcing `GEMINI_TIMEOUT_SECONDS=8.0` via `asyncio.wait_for`. Protected by `GeminiRpmLimiter` (`12` RPM, `3` reserved for summarization) and `429` cooldown (`60s` minute / `600s` daily). Errors are secret-redacted and truncated to `200` chars.
 
 ### 3.5 Telegram Bot API (`backend/app/channels/telegram_channel.py`, `backend/app/channels/formatting.py`)
-- **Library & Transport:** `python-telegram-bot==22.8` async long-polling (`Application.builder()` + `Updater.start_polling(drop_pending_updates=True)`), with `15.0s` connect/read/write timeouts (`TELEGRAM_CONNECT_TIMEOUT_SECONDS`, `TELEGRAM_READ_TIMEOUT_SECONDS`, `TELEGRAM_WRITE_TIMEOUT_SECONDS`).
-- **Startup Registration:** Registers 8 lowercase commands via `setMyCommands`: `start`, `help`, `latest`, `steam`, `epicgames`, `gog`, `subscribe`, `unsubscribe`.
-- **Outbound Alerts (`send_alert`):** Posts to `TELEGRAM_CHANNEL_ID` using `send_photo` (caption `<= 1000` visible chars, HTML `ParseMode.HTML`, inline `"Claim Now"` URL button); falls back to `send_message` (`<= 4000` visible chars, `LinkPreviewOptions(is_disabled=True)`) if `image_url` is absent or `BadRequest` occurs.
-- **Game Lists & Multi-Part Splitting:** `format_telegram_game_list_parts` packs up to `TELEGRAM_LIST_MAX_ITEMS=6` whole-game HTML blocks across up to `3` messages (`TELEGRAM_LIST_SPLIT_BUDGET=3900`, `TELEGRAM_SPLIT_PAUSE_SECONDS=0.4`) with config-only `FreePlay Alerts` channel footer and truthful disclaimer.
-- **Health & Admin Alerts:** `healthcheck()` probes `bot.get_me()`; `send_admin_text()` sends plain text (`<= 4096` chars) to `TELEGRAM_ADMIN_CHAT_ID`.
+- **Library & Transport:** `python-telegram-bot==22.8` async long-polling (`Updater.start_polling(drop_pending_updates=True)`), `15.0s` connect/read/write timeouts (`TELEGRAM_*_TIMEOUT_SECONDS`).
+- **Startup Commands:** Registers 8 lowercase commands via `setMyCommands`: `start`, `help`, `latest`, `steam`, `epicgames`, `gog`, `subscribe`, `unsubscribe`.
+- **Outbound Alerts (`send_alert`):** Posts HTML cards to `TELEGRAM_CHANNEL_ID` via `send_photo` (`<= 1000` visible chars, inline `"Claim Now"` button); falls back to `send_message` (`<= 4000` visible chars, `LinkPreviewOptions(is_disabled=True)`) if `image_url` is absent or `BadRequest` occurs.
+- **Game Lists & Multi-Part Splitting:** `format_telegram_game_list_parts` packs up to `TELEGRAM_LIST_MAX_ITEMS=6` whole-game HTML blocks across up to `3` parts (`TELEGRAM_LIST_SPLIT_BUDGET=3900`, `TELEGRAM_SPLIT_PAUSE_SECONDS=0.4`) with config-only `FreePlay Alerts` channel footer and truthful disclaimer.
+- **Health & Admin Alerts:** `healthcheck()` probes `bot.get_me()`; `send_admin_text()` delivers plain text (`<= 4096` chars) to `TELEGRAM_ADMIN_CHAT_ID`.
 
 ### 3.6 Discord API (`backend/app/channels/discord_channel.py`, `backend/app/channels/formatting.py`)
 - **Library & Intents:** `discord.py==2.7.1` + `aiohttp==3.14.5`, using non-privileged `discord.Intents.default()`.
-- **Gateway & Slash Commands:** `_FreePlayDiscordClient` registers 8 lowercase slash commands (`/ask`, `/latest [store]`, `/steam`, `/epicgames`, `/gog`, `/help`, `/subscribe [store]`, `/unsubscribe`) on `app_commands.CommandTree`, copying and syncing to `DISCORD_GUILD_ID` (instant dev sync) or globally. `/ask`, `/latest`, `/steam`, `/epicgames`, and `/gog` invoke `interaction.response.defer(thinking=True)` within Discord's `3s` interaction window; `/help`, `/subscribe`, and `/unsubscribe` reply ephemerally.
-- **Game Lists & Anti-Unfurl Replies:** All list-type replies (`/latest`, `/steam`, `/epicgames`, `/gog`, and `/ask` catalog replies) render identically as Rich Embeds via `format_discord_game_list_embeds` (default cap `DISCORD_LIST_MAX_ITEMS=5`, compact `" · "` metadata without dangling delimiters, summary-shortening ladder before splitting across up to `2` embeds, config-only `<#DISCORD_CHANNEL_ID>` pointer once before the truthful footer disclaimer, and `AllowedMentions.none()`). Remaining plain-content `/ask` replies containing links always set `suppress_embeds=True` and `AllowedMentions.none()`.
-- **Outbound Alerts (`send_alert`):** Primary bot delivery posts a Rich Embed (`title <= 200`, `field <= 1024`, `total <= 5800`, `footer <= 2048`) with persistent `ClaimNowView` link button and `AllowedMentions.none()` to `DISCORD_CHANNEL_ID`. Optional `DISCORD_WEBHOOK_URL` fallback sends embed-only with a `[Claim Now]` field when bot mode is unavailable or fails (except on `ChannelRateLimitError`).
+- **Gateway & Slash Commands:** Registers 8 lowercase slash commands (`/ask`, `/latest [store]`, `/steam`, `/epicgames`, `/gog`, `/help`, `/subscribe [store]`, `/unsubscribe`), synced to `DISCORD_GUILD_ID` or globally. List and `/ask` commands invoke `defer(thinking=True)` within `3s`; `/help`, `/subscribe`, and `/unsubscribe` reply ephemerally.
+- **Game Lists & Anti-Unfurl Replies:** All list replies render as Rich Embeds via `format_discord_game_list_embeds` (default cap `DISCORD_LIST_MAX_ITEMS=5`, compact `" · "` metadata, summary-shortening ladder before splitting across `<= 2` embeds, config-only `<#DISCORD_CHANNEL_ID>` pointer once before footer disclaimer, and `AllowedMentions.none()`). Plain-content `/ask` replies with links set `suppress_embeds=True`.
+- **Outbound Alerts (`send_alert`):** Posts Rich Embeds (`title <= 200`, `field <= 1024`, `total <= 5800`, `footer <= 2048`) with persistent `ClaimNowView` button and `AllowedMentions.none()` to `DISCORD_CHANNEL_ID`, with optional `DISCORD_WEBHOOK_URL` embed-only fallback.
 
 ### 3.7 Backend REST API (`backend/app/api/`, `backend/app/main.py`)
-CORS middleware restricts origins via `CORS_ORIGINS` (default `http://localhost:5173,http://127.0.0.1:5173`; wildcard `*` rejected when `APP_ENV=production`), allowing methods `GET, POST, PUT, DELETE, OPTIONS` and headers `Authorization, Content-Type`.
+CORS restricts origins via `CORS_ORIGINS` (default `http://localhost:5173,http://127.0.0.1:5173`; wildcard `*` rejected when `APP_ENV=production`), allowing `GET, POST, PUT, DELETE, OPTIONS` and `Authorization, Content-Type`. Security headers and `PORTAL_CSP` apply to all responses (CSP omitted only on local non-production `/docs` and `/redoc`).
 
 | Endpoint | Auth | Status | Request / Query Params | Response & HTTP Codes |
 | :--- | :--- | :--- | :--- | :--- |
-| `GET /health` & `GET /api/health` | Public | **Implemented** | None | `200` (`HealthResponse`: `status`, `app_name`, `environment`, `database_ok`, `ai_configured`, `channels: {name: disabled\|ok\|degraded}`, `timestamp`); `503` if DB check fails. |
-| `GET /api/games` | Public | **Implemented** | `store`, `active_only=true`, `limit=50` (`1..200`), `offset=0` | `200` (`GameListResponse`: `items: list[GameRead]` incl. computed `ai_disclaimer`, `total`). |
-| `GET /api/games/{game_id}` | Public | **Implemented** | Path `game_id: int` | `200` (`GameRead`); `404` if unknown. |
-| `POST /api/chat` | Public (Rate-limited) | **Implemented** | JSON `ChatRequest` (`question` `1..500` chars, optional `game_id >= 1`, `extra="forbid"`) | `200` (`ChatResponse`: `answer`, `status`, `game_ids`, `is_fallback`, `disclaimer`); `404` unknown `game_id`; `422` validation error; `429` (`Retry-After: 60`). |
-| `GET /api/admin/channels/health` | Bearer JWT (`get_current_admin`) | **Implemented** | `Authorization: Bearer <jwt>` | `200` (`AdminChannelsHealthResponse`: `checked_at`, `channels: list[ChannelHealth]`); `401` missing/invalid/expired JWT. |
-| `POST /api/admin/login` | Public (Credentials) | **Planned, Phase 4** | Planned `AdminLoginRequest` (`app/schemas/auth.py` exists) | Planned `TokenResponse` (HS256 JWT) / `401`. |
-| `POST /api/admin/broadcast` | Bearer JWT | **Planned, Phase 4** | Planned manual trigger (calls `broadcast_now` service) | Planned `BroadcastSweepReport` / `401`. |
-| Admin Logs / Stats Endpoints | Bearer JWT | **Planned, Phase 4** | Planned broadcast history, audit/error logs, ingestion stats | Planned JSON responses / `401`. |
+| `GET /health` & `GET /api/health` | Public | **Implemented** | None | `200` (`HealthResponse`: `status`, `app_name`, `environment`, `database_ok`, `ai_configured`, `channels: {name: disabled\|ok\|degraded}`, `timestamp`); `503` if DB fails. |
+| `GET /api/portal/config` | Public | **Implemented** | None | `200` (`PortalConfigResponse`: `app_name`, `demo_mode`, `ai_configured`, `gamerpower_url`, `telegram_channel_url`, `discord_invite_url`, `last_checked_at`, `last_checked_display`, `categories`, `stores`). |
+| `GET /api/games` | Public | **Implemented** | `store`, `category` (comma-separated validated), `q <= 100` (escaped `LIKE`), `sort=best\|newest\|ending`, `active_only=true`, `limit=50` (`1..50`), `offset=0` | `200` (`GameListResponse`: `items: list[GameRead]` with computed display fields, `total`); `400` invalid category; `422` validation. |
+| `GET /api/games/facets` | Public | **Implemented** | `store`, `category`, `q <= 100` | `200` (`GameFacetsResponse`: `total`, `categories`, `stores`); `400` invalid category. |
+| `GET /api/games/{game_id}` | Public | **Implemented** | Path `game_id: int` | `200` (`GameRead`); `404` unknown. |
+| `POST /api/chat` | Public (Rate-limited) | **Implemented** | JSON `ChatRequest` (`question` `1..500`, optional `game_id >= 1`, `extra="forbid"`) | `200` (`ChatResponse`: `answer`, `status`, `game_ids`, `is_fallback`, `disclaimer`, `claim_urls`); `404` unknown `game_id`; `422` validation; `429` (`Retry-After: 60`). |
+| `POST /api/admin/login` | Public (Rate-limited) | **Implemented** | JSON `AdminLoginRequest` (`username`, `password`) | `200` (`TokenResponse`: HS256 JWT, `expires_in_minutes`); `401` identical message; `429` (`ADMIN_LOGIN_RATE_LIMIT_PER_MINUTE=5`, `Retry-After: 60`); `503` if `ADMIN_PASSWORD_HASH` unset. |
+| `GET /api/admin/summary` | Bearer JWT | **Implemented** | `Authorization: Bearer <jwt>` | `200` (`AdminSummaryResponse`: booleans, counts, enabled channel names, `broadcast_totals`, UTC timestamps/displays; zero secrets/config/IDs); `401`. |
+| `GET /api/admin/channels/health` | Bearer JWT | **Implemented** | `Authorization: Bearer <jwt>` | `200` (`AdminChannelsHealthResponse`: `checked_at`, `channels: list[ChannelHealth]`); `401`. |
+| `GET /api/admin/broadcasts` | Bearer JWT | **Implemented** | `limit=25` (`1..50`), `offset=0`, `channel`, `status` | `200` (`BroadcastHistoryResponse`: `items`, `total`, `limit`, `offset`); `401`; `422` (`limit > 50`). |
+| `POST /api/admin/broadcast` | Bearer JWT | **Implemented** | JSON `BroadcastNowRequest` (`dry_run=true` default, `confirm=false`, `channel_names`, `game_ids`, `override_flood_guard`, `max_age_hours`, `limit <= 25`, `retry_abandoned`, `extra="forbid"`) | `200` (`BroadcastDryRunResponse` or `BroadcastExecuteResponse` incl. `channel_summaries`); `400` missing `confirm=true` / invalid override or channel; `401`; `409` `DEMO_MODE` block or concurrent broadcast; `503` dispatcher unavailable. |
+| Admin Audit / Ingestion Stats API | Bearer JWT | **Deferred** | *(Optional Slice 6 P3 extra, cut outside delivered scope)* | No REST endpoint implemented (`AuditLogRepository.list_admin_activity` helper exists only). |
 
-### 3.8 Web User Interface (`Planned, Phase 4`)
-- **Frontend Stack:** React + Vite + Tailwind CSS inside `frontend/` (currently `.gitkeep` only).
-- **Pages & Components (`Planned, Phase 4`):**
-  - Public Directory (`GameCard`, `StoreFilter`, `CountdownTimer`, `ChatWidget`, GamerPower attribution footer, responsive loading/error/empty states).
-  - Admin Login & Admin Dashboard (`StatusPanel`, `BroadcastLog`, error/audit logs, dedup/ingestion stats, manual `"Broadcast Now"` confirmation modal + result view).
+*SPA Serving (`SERVE_FRONTEND=true`):* Static bundle assets mount at `/assets`; a scoped `GET`/`HEAD` `404` exception handler serves existing files inside `frontend/dist` (such as `/demo-images/*.svg` and `/favicon.svg`) and returns `index.html` only for extensionless paths with `Accept: text/html` outside reserved prefixes (`api`, `health`, `docs`, `redoc`, `openapi.json`, `.well-known`, `assets`).
+
+### 3.8 Web User Interface (`frontend/src/`)
+Implemented React `19.3.1` + Vite `8.4.5` + Tailwind CSS `4.3.5` + TypeScript `6.0.3` SPA using `BrowserRouter` (routes: `/`, `/admin/login`, `/admin`, `/admin/*`), described in detail in [`docs/FRONTEND.md`](FRONTEND.md):
+- **Public Portal (`HomePage.tsx`):** Demo banner (when `demo_mode=true`), `"Last checked"` timestamp, 6 category tabs + 8 store chips with live facet counts, debounced literal search (`<= 100` chars), sort dropdown + `"How we sort"` popover, `"Load more"` pagination (`PAGE_SIZE=18`), visibility-aware `120s` background refresh, skeletons/error/guided empty states, `GameCard` (16:9 lazy async image + SVG error fallback, `CountdownTimer`, 4-line summary clamp toggle, `"AI summary"`/`"Store data"` badge, GamerPower link, `https://`-only `"Claim Now"`, `"Ask about this game"`), `ChatWidget` (`70vh` desktop / mobile bottom sheet, `"Clear chat"`, 5 starter prompts, specs-unavailable note, exact `claim_urls`-only `"Claim link"` anchors, `"Assistant"`/`"Guardrail"`/`"Store data"`/`"AI answer"` badges, `429` countdown), and `Footer` (mandatory GamerPower link, validated Telegram/Discord links, subtle `"Admin"` link hidden from header).
+- **Admin UI (`AdminLoginPage.tsx`, `RequireAdmin.tsx`, `AdminDashboardPage.tsx`):** `noindex` meta via `useNoIndex()`, `sessionStorage` JWT, atomic 3-state `RequireAdmin` (`ok | missing | expired`) redirecting `401` to `/admin/login?expired=1`, `StatusPanel` (booleans, counts, `broadcast_totals`, timestamps with UTC tooltips, channel health cards), paginated filterable `BroadcastLogTable` (`limit=25`, `Previous`/`Next`, UTC tooltips), and `BroadcastNowPanel` (`DEMO_MODE` notice, `"Nothing has been sent yet"` preview, exact-target confirm modal, disabled running state, per-channel results).
+- **Self-Hosted Demo Assets:** 6 SVG banners under `frontend/public/demo-images/` (no external hotlinking).
 
 ---
 
